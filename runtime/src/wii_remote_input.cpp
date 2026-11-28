@@ -88,6 +88,10 @@ std::atomic<uint32_t> g_touchHold{0};
 bool g_timingPanel = false;
 bool g_padEdit = false;  // layout edit mode: drag B, - and + around, resize them
 
+// While a gamepad (e.g. Bluetooth) is connected the on-screen B, -, + buttons and the "touch anywhere = A"
+// area are hidden and ignored; only the Menu button stays. The layout editor still shows them.
+bool PadHiddenByGamepad() { return !g_padEdit && SDL_HasGamepad(); }
+
 // Where each A-anywhere finger is, for the "A" marker: bit 32 = active, bits 16..31 = x, bits 0..15 = y
 // (normalized 0..1 scaled to 16 bits). One slot per entry of g_touchFingers.
 std::array<std::atomic<uint64_t>, 10> g_touchMarks{};
@@ -198,6 +202,7 @@ bool InRect(float x, float y, float left, float top, float right, float bottom) 
 }
 
 uint32_t ButtonsAt(float x, float y) {
+    if (PadHiddenByGamepad()) return 0;
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
     float best = 1.0f;  // distance^2 relative to that button's own reach^2 (<= 1 means inside)
@@ -1148,6 +1153,16 @@ void HandleSdlEvent(const SDL_Event& event) {
             PublishTouchHold();
             break;
         }
+        if (PadHiddenByGamepad()) {
+            // Gamepad connected: touches outside the Menu button do nothing (no B, -, + and no A-anywhere).
+            if (tracked) {
+                tracked->buttons = 0;
+                tracked->anywhereA = false;
+                SetTouchMark(tracked, false, 0.0f, 0.0f);
+            }
+            PublishTouchHold();
+            break;
+        }
         // The button (or A) is decided where the finger lands and kept until it lifts, so a finger
         // that slides off B does not turn into A, and a held A can wander anywhere.
         if (!tracked || event.type == SDL_EVENT_FINGER_DOWN) {
@@ -1255,8 +1270,10 @@ void DrawTouchOverlay() {
     }
     if (!g_padEdit) drawMenuButton();
     if (g_padEdit) draw->AddRectFilled(ImVec2(0,0), size, IM_COL32(0,0,0,70));
+    const bool hidePad = PadHiddenByGamepad();
     size_t drawIndex = 0;
     for (const auto& button : TouchButtons()) {
+        if (hidePad) break;
         const float radius = button.radius;
         const size_t thisIndex = drawIndex++;
         const ImVec2 center(button.cx * size.x, button.cy * size.y);
@@ -1302,7 +1319,7 @@ void DrawTouchOverlay() {
     // above it (the finger covers the spot itself).
     for (const auto& mark : g_touchMarks) {
         const uint64_t packed = mark.load(std::memory_order_acquire);
-        if (!(packed >> 32)) continue;
+        if (!(packed >> 32) || hidePad) continue;
         const float tx = static_cast<float>((packed >> 16) & 0xFFFFu) / 65535.0f * size.x;
         const float ty = static_cast<float>(packed & 0xFFFFu) / 65535.0f * size.y;
         constexpr int kGlowLayers = 20;
