@@ -35,23 +35,23 @@ static std::filesystem::path FeverPakPath() {
   return {};
 }
 
-@interface FeverBurstView : UIView
+// 리듬 세상 Wii 스타일 배경 (무지개 + 로고 + 캐릭터). 화면을 꽉 채운다(aspect fill).
+@interface FeverBackgroundView : UIView
 @end
-@implementation FeverBurstView
-- (void)drawRect:(CGRect)rect {
-  CGContextRef c = UIGraphicsGetCurrentContext();
-  [[UIColor colorWithRed:1 green:0.88 blue:0.04 alpha:1] setFill];
-  CGContextFillRect(c, self.bounds);
-  CGPoint center = CGPointMake(self.bounds.size.width * 0.2, self.bounds.size.height * 0.45);
-  CGFloat radius = hypot(self.bounds.size.width, self.bounds.size.height) * 2;
-  [[UIColor colorWithRed:0.22 green:0.68 blue:0.91 alpha:1] setFill];
-  for (int i = 0; i < 16; ++i) {
-    double a = i * M_PI / 8;
-    CGContextMoveToPoint(c, center.x, center.y);
-    CGContextAddLineToPoint(c, center.x + cos(a) * radius, center.y + sin(a) * radius);
-    CGContextAddLineToPoint(c, center.x + cos(a + 0.17) * radius, center.y + sin(a + 0.17) * radius);
-    CGContextClosePath(c); CGContextFillPath(c);
+@implementation FeverBackgroundView {
+  UIImageView *_image;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    self.backgroundColor = [UIColor colorWithRed:0.0 green:0.76 blue:0.2 alpha:1];
+    _image = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"FeverLaunchBackground"]];
+    _image.contentMode = UIViewContentModeScaleAspectFill;
+    _image.clipsToBounds = YES;
+    _image.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _image.frame = self.bounds;
+    [self addSubview:_image];
   }
+  return self;
 }
 @end
 
@@ -74,105 +74,81 @@ static std::filesystem::path FeverPakPath() {
 - (UIButton *)button:(NSString *)title action:(SEL)action {
   UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
   [button setTitle:title forState:UIControlStateNormal];
-  button.titleLabel.font =
-      [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  button.titleLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+  button.titleLabel.adjustsFontSizeToFitWidth = YES;
+  button.titleLabel.minimumScaleFactor = 0.7;
+  button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
   [button addTarget:self
                 action:action
       forControlEvents:UIControlEventTouchUpInside];
   [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-  [button setTitleColor:UIColor.blackColor forState:UIControlStateNormal];
-  [button setTitleColor:[UIColor colorWithWhite:0 alpha:0.35] forState:UIControlStateDisabled];
-  button.backgroundColor = [UIColor colorWithRed:0.2 green:0.82 blue:0.98 alpha:1];
-  button.layer.cornerRadius = 14;
-  button.layer.borderWidth = 2.5;
-  button.layer.borderColor = UIColor.blackColor.CGColor;
+  [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+  [button setTitleColor:[UIColor colorWithWhite:1 alpha:0.4] forState:UIControlStateDisabled];
+  button.backgroundColor = UIColor.clearColor;
   return button;
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.view = [[FeverBurstView alloc] initWithFrame:self.view.bounds];
+  self.view = [[FeverBackgroundView alloc] initWithFrame:self.view.bounds];
   self.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
   _cancel = false;
   _busy = false;
   UIScrollView *scroll = [UIScrollView new];
   scroll.translatesAutoresizingMaskIntoConstraints = NO;
+  scroll.showsVerticalScrollIndicator = NO;
+  scroll.layer.cornerRadius = 28;
+  scroll.clipsToBounds = YES;
+  scroll.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
   [self.view addSubview:scroll];
   UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-  [NSLayoutConstraint activateConstraints:@[
-    [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor
-                                         constant:24],
-    [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
-                                          constant:-24],
-    [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
-    [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]
-  ]];
-  UIImageView *title = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"FeverTitle"]];
-  title.contentMode = UIViewContentModeScaleAspectFit;
-  title.isAccessibilityElement = YES;
-  title.accessibilityLabel = @"Fever";
-  [title.heightAnchor constraintEqualToConstant:112].active = YES;
-  UILabel *description = [UILabel new];
-  description.numberOfLines = 0;
-  description.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-  description.text = @"Your ROM. Your rhythm.\nChoose Rhythm Heaven Fever (USA) from Files to get started.";
-  description.textAlignment = NSTextAlignmentCenter;
+
   self.status = [UILabel new];
   self.status.numberOfLines = 0;
-  self.status.textAlignment = NSTextAlignmentCenter;
-  self.status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  self.status.textAlignment = NSTextAlignmentNatural;
+  self.status.textColor = [UIColor colorWithWhite:1 alpha:0.85];
+  self.status.font = [UIFont systemFontOfSize:13];
   self.progress = [UIProgressView new];
-  self.progress.accessibilityLabel = @"Game import progress";
-  self.playButton = [self button:@"Play" action:@selector(play)];
-  self.importButton = [self button:@"Choose ROM…"
-                            action:@selector(pick)];
-  self.removeButton = [self button:@"Remove Game Data…"
-                            action:@selector(removeGame)];
-  self.cancelButton = [self button:@"Cancel Import"
-                            action:@selector(cancelImport)];
-  UIButton *credits = [self button:@"Credits & Licenses"
-                            action:@selector(credits)];
-  UIButton *graphics = [self button:@"Graphics" action:@selector(graphics)];
-  for (UIButton *secondary in @[self.removeButton, credits, graphics]) {
-    secondary.backgroundColor = UIColor.clearColor;
-    secondary.layer.borderWidth = 0;
-    secondary.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  self.progress.accessibilityLabel = @"게임 가져오기 진행률";
+  self.progress.tintColor = UIColor.whiteColor;
+  self.playButton = [self button:@"리듬 세상 WII 시작하기 ▶" action:@selector(play)];
+  self.importButton = [self button:@"게임 파일 선택…" action:@selector(pick)];
+  self.removeButton = [self button:@"게임 데이터 삭제…" action:@selector(removeGame)];
+  self.cancelButton = [self button:@"가져오기 취소" action:@selector(cancelImport)];
+  UIButton *credits = [self button:@"크레딧 및 라이선스" action:@selector(credits)];
+  UIButton *graphics = [self button:@"그래픽 설정" action:@selector(graphics)];
+  for (UIButton *secondary in @[self.removeButton, credits]) {
+    secondary.titleLabel.font = [UIFont systemFontOfSize:13];
+    [secondary setTitleColor:[UIColor colorWithWhite:1 alpha:0.7] forState:UIControlStateNormal];
   }
-  UIStackView *primary = [[UIStackView alloc]
-      initWithArrangedSubviews:@[ self.playButton, self.importButton ]];
-  primary.axis = UILayoutConstraintAxisHorizontal;
-  primary.spacing = 16;
-  primary.distribution = UIStackViewDistributionFillEqually;
-  UIStackView *management = [[UIStackView alloc]
-      initWithArrangedSubviews:@[ self.removeButton, graphics, credits ]];
-  management.axis = UILayoutConstraintAxisHorizontal;
-  management.spacing = 16;
-  management.distribution = UIStackViewDistributionFillEqually;
   UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-    title, description, self.status, self.progress, primary, management,
-    self.cancelButton
+    self.playButton, self.importButton, graphics, self.status, self.progress,
+    self.removeButton, credits, self.cancelButton
   ]];
   stack.axis = UILayoutConstraintAxisVertical;
-  stack.spacing = 10;
-  stack.backgroundColor = [UIColor colorWithRed:1 green:0.98 blue:0.86 alpha:0.96];
-  stack.layer.cornerRadius = 24;
-  stack.layer.borderWidth = 3;
-  stack.layer.borderColor = UIColor.blackColor.CGColor;
+  stack.spacing = 6;
   stack.layoutMarginsRelativeArrangement = YES;
-  stack.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(16, 20, 16, 20);
+  stack.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(14, 20, 14, 20);
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   [scroll addSubview:stack];
+
+  // 메뉴 패널: 화면 하단 중앙, 폭은 화면의 약 28% (300~420pt)
+  NSLayoutConstraint *panelWidth = [scroll.widthAnchor constraintEqualToAnchor:self.view.widthAnchor multiplier:0.28];
+  panelWidth.priority = UILayoutPriorityDefaultHigh;
+  NSLayoutConstraint *contentHeight = [scroll.heightAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.heightAnchor];
+  contentHeight.priority = UILayoutPriorityDefaultHigh;
   [NSLayoutConstraint activateConstraints:@[
-    [stack.leadingAnchor
-        constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
-    [stack.trailingAnchor
-        constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
-    [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor
-                                    constant:8],
-    [stack.bottomAnchor
-        constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor
-                       constant:-16],
-    [stack.widthAnchor
-        constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]
+    [scroll.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+    [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-40],
+    [scroll.widthAnchor constraintGreaterThanOrEqualToConstant:300],
+    [scroll.widthAnchor constraintLessThanOrEqualToConstant:420],
+    panelWidth,
+    [scroll.heightAnchor constraintLessThanOrEqualToAnchor:safe.heightAnchor multiplier:0.7],
+    contentHeight,
+    [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+    [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+    [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+    [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+    [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]
   ]];
   std::error_code hdError;
   std::filesystem::create_directories(FeverHdTextureDirectory(), hdError);
@@ -193,15 +169,15 @@ static std::filesystem::path FeverPakPath() {
                                                 isDirectory:YES
                                               relativeToURL:nil];
     [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    [self.importButton setTitle:@"Choose ROM…" forState:UIControlStateNormal];
+    [self.importButton setTitle:@"게임 파일 선택…" forState:UIControlStateNormal];
     [self refresh];
     return YES;
   } catch (const std::exception &e) {
     _store.reset();
     self.status.text = [NSString stringWithFormat:
-        @"Fever couldn’t open its storage. Check available space and try again.\n\n%@",
+        @"저장소를 열 수 없습니다. 저장 공간을 확인한 뒤 다시 시도하세요.\n\n%@",
         [NSString stringWithUTF8String:e.what()]];
-    [self.importButton setTitle:@"Retry storage" forState:UIControlStateNormal];
+    [self.importButton setTitle:@"저장소 다시 시도" forState:UIControlStateNormal];
     self.importButton.enabled = YES;
     self.playButton.enabled = NO;
     self.removeButton.enabled = NO;
@@ -239,13 +215,12 @@ static std::filesystem::path FeverPakPath() {
     self.playButton.enabled = havePak || !current.empty();
     self.playButton.hidden = !havePak && current.empty();
     self.removeButton.hidden = current.empty();
-    [self.importButton setTitle:(current.empty() ? @"Choose ROM…" : @"Replace ROM…") forState:UIControlStateNormal];
+    [self.importButton setTitle:(current.empty() ? @"게임 파일 선택…" : @"게임 파일 변경…") forState:UIControlStateNormal];
     if (havePak)
-      self.status.text = @"rhythmwii.pak found. Tap Play.";
+      self.status.text = @"rhythmwii.pak 확인됨. 시작하기를 누르세요.";
     else
-      self.status.text = current.empty() ? @"Copy rhythmwii.pak to Files → On My iPhone → Fever, then reopen the app."
-                                         : @"Game ready. Quit and reopen Fever "
-                                           @"to manage game data after playing.";
+      self.status.text = current.empty() ? @"파일 앱 → 이 iPhone/iPad → Fever 폴더에 rhythmwii.pak을 넣고 앱을 다시 실행하세요."
+                                         : @"게임 준비 완료.";
   } catch (const std::exception &e) {
     self.status.text = [NSString stringWithUTF8String:e.what()];
   }
@@ -263,8 +238,8 @@ static std::filesystem::path FeverPakPath() {
   if (_busy) return;
   const float scale = RuntimeConfigFile::ResolutionMultiplier(2.0f);
   const bool hd = RuntimeConfigFile::TextureReplacements(false);
-  UIAlertController* menu = [UIAlertController alertControllerWithTitle:@"Graphics"
-      message:@"2× is recommended. 3× is sharper; 4× is the most demanding. Changes apply when you tap Play.\n\nFor HD artwork, unzip the optional pack in Files and put its SOM folder in On My iPhone → Fever → HDTextures."
+  UIAlertController* menu = [UIAlertController alertControllerWithTitle:@"그래픽 설정"
+      message:@"2배를 권장합니다. 3배는 더 선명하고, 4배는 가장 높은 성능이 필요합니다. 변경 사항은 시작하기를 누를 때 적용됩니다.\n\nHD 텍스처를 사용하려면 선택 팩을 파일 앱에서 압축 해제한 뒤, SOM 폴더를 이 기기 → Fever → HDTextures 안에 넣으세요."
       preferredStyle:UIAlertControllerStyleActionSheet];
   for (NSNumber* value in @[@2, @3, @4]) {
     NSString* label = [NSString stringWithFormat:@"%@×%@",value,scale == value.floatValue ? @" ✓" : @""];
@@ -272,14 +247,14 @@ static std::filesystem::path FeverPakPath() {
       RuntimeConfigFile::SetResolutionMultiplier(value.floatValue);
     }]];
   }
-  [menu addAction:[UIAlertAction actionWithTitle:hd ? @"HD textures: On — turn off" : @"HD textures: Off — turn on" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+  [menu addAction:[UIAlertAction actionWithTitle:hd ? @"HD 텍스처: 켜짐 — 끄기" : @"HD 텍스처: 꺼짐 — 켜기" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
     RuntimeConfigFile::Mutable().textureReplacements = !hd;
     RuntimeConfigFile::WriteSetting("video", "texture_replacements", !hd ? "true" : "false");
   }]];
-  [menu addAction:[UIAlertAction actionWithTitle:@"Get the HD pack" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+  [menu addAction:[UIAlertAction actionWithTitle:@"HD 팩 받기" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/Borists1/RhythmHeavenFeverHD/archive/81b140c9da49cccdf45c203ba1a3100da088bdba.zip"] options:@{} completionHandler:nil];
   }]];
-  [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+  [menu addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
   menu.popoverPresentationController.sourceView = self.view;
   menu.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width/2,self.view.bounds.size.height/2,1,1);
   [self presentViewController:menu animated:YES completion:nil];
@@ -314,7 +289,7 @@ static std::filesystem::path FeverPakPath() {
   _cancel = false;
   [self setBusy:YES];
   self.progress.progress = 0;
-  self.status.text = @"Opening your ROM…";
+  self.status.text = @"게임 파일을 여는 중…";
   self.coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
   NSFileCoordinator *coordinator = self.coordinator;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -336,7 +311,7 @@ static std::filesystem::path FeverPakPath() {
                                   dispatch_async(dispatch_get_main_queue(), ^{
                                     self.progress.progress = fraction;
                                     self.status.text =
-                                        @"Copying and validating game data…";
+                                        @"게임 데이터 복사 및 확인 중…";
                                   });
                                 };
                             const std::filesystem::path path(available.fileSystemRepresentation);
@@ -355,7 +330,7 @@ static std::filesystem::path FeverPakPath() {
       [source stopAccessingSecurityScopedResource];
     if (!imported && !failure)
       failure = coordinationError.localizedDescription
-                    ?: @"Import cancelled. Your previous game is unchanged.";
+                    ?: @"가져오기가 취소되었습니다. 기존 게임은 그대로입니다.";
     dispatch_async(dispatch_get_main_queue(), ^{
       self.coordinator = nil;
       [self setBusy:NO];
@@ -364,14 +339,14 @@ static std::filesystem::path FeverPakPath() {
         self.status.text = failure;
       else
         UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
-                                        @"Game imported. Ready to play.");
+                                        @"게임을 가져왔습니다. 시작할 수 있습니다.");
     });
   });
 }
 - (void)cancelImport {
   _cancel = true;
   [self.coordinator cancel];
-  self.status.text = @"Cancelling import…";
+  self.status.text = @"가져오기 취소 중…";
   self.cancelButton.enabled = NO;
 }
 - (void)play {
@@ -393,15 +368,14 @@ static std::filesystem::path FeverPakPath() {
   if (_busy || !_store)
     return;
   UIAlertController *alert = [UIAlertController
-      alertControllerWithTitle:@"Remove game data?"
-                       message:@"Your saves and settings will be kept. You can "
-                               @"import the game again later."
+      alertControllerWithTitle:@"게임 데이터를 삭제할까요?"
+                       message:@"저장 데이터와 설정은 유지됩니다. 나중에 게임을 다시 가져올 수 있습니다."
                 preferredStyle:UIAlertControllerStyleAlert];
-  [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+  [alert addAction:[UIAlertAction actionWithTitle:@"취소"
                                             style:UIAlertActionStyleCancel
                                           handler:nil]];
   [alert addAction:[UIAlertAction
-                       actionWithTitle:@"Remove Game Data"
+                       actionWithTitle:@"게임 데이터 삭제"
                                  style:UIAlertActionStyleDestructive
                                handler:^(UIAlertAction *action) {
                                  try {
@@ -416,7 +390,7 @@ static std::filesystem::path FeverPakPath() {
 }
 - (void)credits {
   UIViewController *page = [UIViewController new];
-  page.title = @"Credits & Licenses";
+  page.title = @"크레딧 및 라이선스";
   page.view.backgroundColor = [UIColor systemBackgroundColor];
   UITextView *text = [UITextView new];
   text.editable = NO;
