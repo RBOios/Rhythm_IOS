@@ -250,7 +250,7 @@ function(mkw_configure_product target)
             "${MKW_RUNTIME_SOURCE_DIR}/src/platform/ios/audio_session.mm"
             "${MKW_RUNTIME_SOURCE_DIR}/src/platform/ios/fever_import_ui.mm")
         set_source_files_properties("${MKW_RUNTIME_SOURCE_DIR}/src/platform/ios/fever_import_ui.mm"
-            PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+            PROPERTIES COMPILE_FLAGS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
         target_link_libraries(${target} PRIVATE "-framework UniformTypeIdentifiers")
         set(MKW_IOS_DISC_READER_LIBRARY "" CACHE FILEPATH "Coreless iOS ROM reader archive (optional: without it the app runs only from rhythmwii.pak)")
         if(EXISTS "${MKW_IOS_DISC_READER_LIBRARY}")
