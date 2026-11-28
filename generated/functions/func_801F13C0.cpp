@@ -1,0 +1,27 @@
+#include <cstdint>
+#include "ppc_runtime.h"
+#include "abi_bridge.h"
+#include "memory.h"
+#include "recomp_mod_loader.h"
+
+extern "C" void func_801F13C0(CpuContext* MKW_RESTRICT ctx)
+{
+    uint32_t r4 = ctx->gpr[4];
+
+    goto loc_801F13C0;
+
+loc_801F13C0:
+{
+    r4 = 0x802E0000u;
+    r4 = (r4 + 20880);
+    ctx->gpr[4] = r4;
+    InvokeDirectCpu<0x801F1910u>(ctx);
+    r4 = ctx->gpr[4];
+    ctx->gpr[4] = r4;
+    return;
+}
+
+}
+
+// RECOMP_GUEST_ABI gpr_read=0xFFFFFFEF gpr_write=0xFFFFFFFF gpr_return=0x00000018 fpr_read=0xFFFFFFFF fpr_write=0xFFFFFFFF fpr_return=0x00000002 cr_read=0xFF cr_write=0xFF xer_read=1 xer_write=1 fence=1
+// RECOMP_REGISTRATION base 0x801F13C0 func_801F13C0 preserves=true fpr_mask=0x00000000
