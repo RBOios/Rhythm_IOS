@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -117,6 +118,59 @@ bool InMenuScene() {
         && MemoryInline::FlatRead8(tickFlow + 109u) != 0;
     if (paused) return true;
     return sceneId > 0 ? (!RhfSkipRequest::IsGame(sceneId) && sceneId != 55) : false;
+}
+
+
+// DIAGNOSTIC: finds where the game keeps the menu cursor. Each time a D-pad direction is pressed in a
+// menu scene, the words of guest memory that changed (both values small, like a cursor index) are
+// logged as "[runtime] cursor-log ...". Remove once the cursor address is known.
+constexpr bool kCursorLog = true;
+struct CursorLogRegion { uint32_t base; size_t size; std::vector<uint8_t> snap; };
+
+void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
+    static std::array<CursorLogRegion, 2> regions = {{
+        {0x80000000u, 24u * 1024u * 1024u, {}}, {0x90000000u, 32u * 1024u * 1024u, {}}}};
+    static bool have = false;
+    static int lastScene = -1, pressNo = 0;
+    static uint32_t prevDir = 0, lastDir = 0;
+    static uint64_t diffAt = 0;
+    constexpr uint32_t kDirs = kWpadLeft | kWpadRight | kWpadUp | kWpadDown;
+    if (!inMenu) { have = false; diffAt = 0; prevDir = 0; lastScene = -1; return; }
+    if (sceneId != lastScene) { have = false; diffAt = 0; lastScene = sceneId; pressNo = 0; }
+    const auto snapshot = [&](bool log) {
+        for (auto& r : regions) {
+            try {
+                const uint8_t* now = Memory::GetPointer(r.base, r.size);
+                if (!now) { r.snap.clear(); continue; }
+                if (log && r.snap.size() == r.size) {
+                    int lines = 0;
+                    for (size_t o = 0; o + 4 <= r.size && lines < 150; o += 4) {
+                        if (std::memcmp(&r.snap[o], now + o, 4) == 0) continue;
+                        const auto be = [](const uint8_t* q) {
+                            return (uint32_t(q[0]) << 24) | (uint32_t(q[1]) << 16) | (uint32_t(q[2]) << 8) | q[3];
+                        };
+                        const uint32_t a = be(&r.snap[o]), b = be(now + o);
+                        if (a <= 40 && b <= 40) {
+                            RT_LOGF(RT_TAG_RUNTIME, "cursor-log scene=%d press#%d dir=0x%X addr=0x%08X %u -> %u\n",
+                                    sceneId, pressNo, lastDir, r.base + static_cast<uint32_t>(o), a, b);
+                            ++lines;
+                        }
+                    }
+                }
+                r.snap.assign(now, now + r.size);
+            } catch (const Memory::AccessViolation&) { r.snap.clear(); }
+        }
+    };
+    if (!have) { snapshot(false); have = true; RT_LOGF(RT_TAG_RUNTIME, "cursor-log scene=%d baseline taken\n", sceneId); }
+    const uint32_t dir = hold & kDirs;
+    if (dir && !prevDir) { lastDir = dir; diffAt = nowMs + 200; }
+    prevDir = dir;
+    if (diffAt && nowMs >= diffAt) {
+        diffAt = 0;
+        ++pressNo;
+        snapshot(true);
+        RT_LOGF(RT_TAG_RUNTIME, "cursor-log scene=%d press#%d done\n", sceneId, pressNo);
+    }
 }
 
 // Called by the sampler once per frame: the buttons to add for queued menu presses.
@@ -999,6 +1053,11 @@ bool ReadKeyboardSample(uint32_t chan, KpadSample& sample) {
 #if defined(MKW_PLATFORM_IOS)
     sample.hold |= g_touchHold.load(std::memory_order_acquire);
     sample.hold |= NextNavPress(SDL_GetTicks());
+    if (kCursorLog) {
+        const uint32_t sm = MemoryInline::FlatRead32(0x8031BFBCu);
+        const int sid = sm && Memory::Contains(sm + 4u, 4) ? static_cast<int>(MemoryInline::FlatRead32(sm + 4u)) : -1;
+        CursorLogTick(sample.hold, SDL_GetTicks(), InMenuScene(), sid);
+    }
     // Queue an early minus only in the game-entry / minigame scene family.
     // The original TickFlow skip handler still owns the actual transition.
     static RhfSkipRequest skipRequest;
