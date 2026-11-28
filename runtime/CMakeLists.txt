@@ -54,7 +54,7 @@ set(MKW_IOS_GAME_ASSETS_DIR "" CACHE PATH
 option(MKW_IOS_ENABLE_SIGNING "Enable Xcode-managed signing for the iOS app bundle" OFF)
 set(MKW_IOS_DEVELOPMENT_TEAM "" CACHE STRING
     "Optional Apple development team identifier used for iOS code signing")
-set(MKW_IOS_BUNDLE_IDENTIFIER "dev.rhythmheaven.fever" CACHE STRING
+set(MKW_IOS_BUNDLE_IDENTIFIER "com.rhythmsesang.wii" CACHE STRING
     "Bundle identifier for the private Rhythm Heaven Fever iOS app")
 
 # Preprocessor definitions that belong to this project's own code (the runtime,
