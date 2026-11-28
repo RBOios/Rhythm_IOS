@@ -270,7 +270,7 @@ function(mkw_configure_product target)
         endforeach()
         set_target_properties(${target} PROPERTIES
             MACOSX_BUNDLE TRUE
-            MACOSX_BUNDLE_BUNDLE_NAME "Fever"
+            MACOSX_BUNDLE_BUNDLE_NAME "리듬 세상 WII"
             MACOSX_BUNDLE_GUI_IDENTIFIER "${MKW_IOS_BUNDLE_IDENTIFIER}"
             MACOSX_BUNDLE_INFO_PLIST "${MKW_RUNTIME_SOURCE_DIR}/platform/ios/Info.plist.in"
             XCODE_GENERATE_SCHEME TRUE
