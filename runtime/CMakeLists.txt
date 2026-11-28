@@ -39,6 +39,15 @@ elseif(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
     message(FATAL_ERROR "WiiCompiled only supports Release builds")
 endif()
 
+if(MKW_PLATFORM_APPLE)
+    # aurora-main (added as a subdirectory below) lists .mm sources. A subdirectory only inherits the
+    # language rules that were enabled before add_subdirectory(), so Objective-C++ is enabled here, not
+    # next to the product sources. Without this Generate fails with CMAKE_OBJCXX_COMPILE_OBJECT unset.
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
 option(MKW_BUILD_PRODUCTS "Build translated WiiCompiled product targets" ON)
 set(MKW_IOS_GAME_ASSETS_DIR "" CACHE PATH
     "Optional extracted SOME01 directory to embed in a private iOS app bundle")
