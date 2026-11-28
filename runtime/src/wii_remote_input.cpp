@@ -119,6 +119,7 @@ struct TouchButton {
     float cx, cy;
     uint32_t buttons;
     const char* label;
+    float radius;  // drawn radius in ImGui units (each pad button has its own size)
 };
 
 // Size of the overlay in ImGui units, refreshed by DrawTouchOverlay every frame so hit-testing
@@ -133,19 +134,23 @@ constexpr float kButtonHitScale = 1.6f;           // touch area is larger than t
 float BaseButtonRadius() {
     return std::max(kButtonRadiusOfHeight * g_displayH.load(std::memory_order_relaxed), kButtonMinRadius);
 }
-float PadRadius() { return BaseButtonRadius() * RuntimeConfigFile::TouchScale(); }
+float PadRadius(size_t index) { return BaseButtonRadius() * RuntimeConfigFile::TouchScale(index); }
+
+// Pad button picked in the layout editor (0 = B, 1 = -, 2 = +); the size slider changes this one.
+size_t g_padSel = 0;
+constexpr const char* kPadNames[3] = {"B", "-", "+"};
 
 // Shared drawing and hit-test layout. B sits in the top-left corner, - and + in the top-right corner.
 // A is any touch outside these buttons (see HandleSdlEvent).
 std::array<TouchButton, 3> TouchButtons() {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
-    const float radius = PadRadius();
+    const std::array<float, 3> radii = {PadRadius(0), PadRadius(1), PadRadius(2)};
     const float margin = 0.048f * height;
-    const float centerY = (radius + 0.006f * height) / height;
-    const float bX = (margin + radius) / width;
-    const float plusX = 1.0f - (margin + radius) / width;
-    const float minusX = plusX - 2.27f * radius / width;
+    const auto centerYOf = [&](size_t i) { return (radii[i] + 0.006f * height) / height; };
+    const float bX = (margin + radii[0]) / width;
+    const float plusX = 1.0f - (margin + radii[2]) / width;
+    const float minusX = plusX - (radii[2] + radii[1] + 0.27f * std::max(radii[1], radii[2])) / width;
     const uint32_t sceneManager = MemoryInline::FlatRead32(0x8031BFBCu);
     const uint32_t tickFlow = MemoryInline::FlatRead32(0x8031BFD4u);
     const int sceneId = sceneManager && Memory::Contains(sceneManager + 4u, 4)
@@ -155,6 +160,7 @@ std::array<TouchButton, 3> TouchButtons() {
     const bool combo = RuntimeConfigFile::TouchLeftCombo() && RhfSkipRequest::IsGame(sceneId) && !paused;
     // Saved positions (from the layout editor) replace the defaults; keep every button on screen.
     const auto place = [&](size_t index, float defX, float defY, float& outX, float& outY) {
+        const float radius = radii[index];
         const float savedX = RuntimeConfigFile::TouchPos(index * 2);
         const float savedY = RuntimeConfigFile::TouchPos(index * 2 + 1);
         outX = savedX >= 0.0f ? savedX : defX;
@@ -164,13 +170,13 @@ std::array<TouchButton, 3> TouchButtons() {
         outY = std::clamp(outY, ry, 1.0f - ry);
     };
     float bx, by, mx, my, px, py;
-    place(0, bX, centerY, bx, by);
-    place(1, minusX, centerY, mx, my);
-    place(2, plusX, centerY, px, py);
+    place(0, bX, centerYOf(0), bx, by);
+    place(1, minusX, centerYOf(1), mx, my);
+    place(2, plusX, centerYOf(2), px, py);
     return {{
-        {bx, by, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B"},
-        {mx, my, kWpadMinus, "-"},
-        {px, py, kWpadPlus, "+"},
+        {bx, by, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B", radii[0]},
+        {mx, my, kWpadMinus, "-", radii[1]},
+        {px, py, kWpadPlus, "+", radii[2]},
     }};
 }
 
@@ -194,14 +200,14 @@ bool InRect(float x, float y, float left, float top, float right, float bottom) 
 uint32_t ButtonsAt(float x, float y) {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
-    const float reach = PadRadius() * kButtonHitScale;
-    float best = reach * reach;
+    float best = 1.0f;  // distance^2 relative to that button's own reach^2 (<= 1 means inside)
     uint32_t buttons = 0;
     for (const auto& button : TouchButtons()) {
+        const float reach = button.radius * kButtonHitScale;
         const float dx = (x - button.cx) * width, dy = (y - button.cy) * height;
-        const float distance = dx * dx + dy * dy;
-        if (distance <= best) {
-            best = distance;
+        const float score = (dx * dx + dy * dy) / (reach * reach);
+        if (score <= best) {
+            best = score;
             buttons = button.buttons;
         }
     }
@@ -1066,23 +1072,24 @@ void HandleSdlEvent(const SDL_Event& event) {
                     RuntimeConfigFile::ResetTouchLayout();
                 } else if (InEditSize(x, y)) {
                     finger->sizeTouch = true;
-                    RuntimeConfigFile::SetTouchScaleNoWrite(EditScaleFromX(x));
+                    RuntimeConfigFile::SetTouchScaleNoWrite(g_padSel, EditScaleFromX(x));
                 } else {
                     // Pick the pad button nearest to the finger (within reach) to drag it.
                     const float width = g_displayW.load(std::memory_order_relaxed);
                     const float height = g_displayH.load(std::memory_order_relaxed);
-                    const float reach = PadRadius() * kButtonHitScale;
-                    float best = reach * reach;
+                    float best = 1.0f;  // distance^2 relative to each button's own reach^2
                     const auto buttons = TouchButtons();
                     for (size_t i = 0; i < buttons.size(); ++i) {
+                        const float reach = buttons[i].radius * kButtonHitScale;
                         const float dx = (x - buttons[i].cx) * width, dy = (y - buttons[i].cy) * height;
-                        const float distance = dx * dx + dy * dy;
-                        if (distance <= best) {
-                            best = distance;
+                        const float score = (dx * dx + dy * dy) / (reach * reach);
+                        if (score <= best) {
+                            best = score;
                             finger->dragButton = static_cast<int>(i);
                         }
                     }
                     if (finger->dragButton >= 0) {
+                        g_padSel = static_cast<size_t>(finger->dragButton);
                         RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2, x);
                         RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2 + 1, y);
                         // keep the other two buttons where they are shown now
@@ -1094,7 +1101,7 @@ void HandleSdlEvent(const SDL_Event& event) {
                     }
                 }
             } else if (finger->sizeTouch) {
-                RuntimeConfigFile::SetTouchScaleNoWrite(EditScaleFromX(x));
+                RuntimeConfigFile::SetTouchScaleNoWrite(g_padSel, EditScaleFromX(x));
             } else if (finger->dragButton >= 0) {
                 RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2, x);
                 RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2 + 1, y);
@@ -1247,13 +1254,17 @@ void DrawTouchOverlay() {
         return;
     }
     if (!g_padEdit) drawMenuButton();
-    const float radius = PadRadius();
     if (g_padEdit) draw->AddRectFilled(ImVec2(0,0), size, IM_COL32(0,0,0,70));
+    size_t drawIndex = 0;
     for (const auto& button : TouchButtons()) {
+        const float radius = button.radius;
+        const size_t thisIndex = drawIndex++;
         const ImVec2 center(button.cx * size.x, button.cy * size.y);
         const bool pressed = (hold & button.buttons) == button.buttons;
         draw->AddCircleFilled(center, radius, pressed ? controlColor(110,110,110,240) : controlColor(28,28,28,235), 48);
         draw->AddCircle(center, radius, controlColor(255,255,255, pressed ? 110 : 45), 48, std::max(1.0f, radius * 0.06f));
+        if (g_padEdit && thisIndex == g_padSel)  // selected button: the size slider changes this one
+            draw->AddCircle(center, radius * 1.12f, IM_COL32(255,225,80,255), 48, std::max(2.0f, radius * 0.08f));
         const ImU32 ink = controlColor(255, 255, 255, 245);
         const char first = button.label[0];
         const bool single = button.label[1] == '\0';
@@ -1275,12 +1286,13 @@ void DrawTouchOverlay() {
             draw->AddText(ImVec2(nx * size.x - sz.x * 0.5f, ny * size.y - sz.y * 0.5f), color, t);
         };
         textAt(0.5f, 0.30f, "B, -, + 버튼을 드래그해서 옮기세요", IM_COL32(255,255,255,255));
+        textAt(0.5f, 0.36f, "버튼을 누르면 선택되고, 아래 슬라이더로 그 버튼만 크기를 바꿉니다", IM_COL32(255,225,80,255));
         char text[64];
-        std::snprintf(text, sizeof(text), "패드 크기   %.0f%%", RuntimeConfigFile::TouchScale() * 100.0f);
+        std::snprintf(text, sizeof(text), "%s 버튼 크기   %.0f%%", kPadNames[g_padSel], RuntimeConfigFile::TouchScale(g_padSel) * 100.0f);
         textAt(0.5f, 0.56f, text, IM_COL32(235,240,245,255));
         const float lineY = size.y * 0.62f;
         const float knobX = size.x * (kEditSliderL + (kEditSliderR - kEditSliderL) *
-                                      (RuntimeConfigFile::TouchScale() - 0.6f) / 1.2f);
+                                      (RuntimeConfigFile::TouchScale(g_padSel) - 0.6f) / 1.2f);
         draw->AddLine(ImVec2(size.x * kEditSliderL, lineY), ImVec2(size.x * kEditSliderR, lineY), IM_COL32(150,165,185,255), 4.0f);
         draw->AddCircleFilled(ImVec2(knobX, lineY), size.y * 0.022f, IM_COL32(255,225,80,255));
         timingButton(0.30f, 0.76f, 0.48f, 0.88f, "초기화");
