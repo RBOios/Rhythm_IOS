@@ -7,6 +7,11 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <memory>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <system_error>
 
 
 const char* FeverHdTextureDirectory() {
