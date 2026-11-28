@@ -36,7 +36,7 @@ jobs:
             -DAURORA_DAWN_PROVIDER=package -DAURORA_DAWN_LINKAGE=static \
             -DAURORA_SDL3_PROVIDER=vendor -DAURORA_SDL3_LINKAGE=static \
             -DAURORA_CACHE_USE_ZSTD=ON \
-            -DMKW_IOS_BUNDLE_IDENTIFIER=dev.rhythmheaven.fever \
+            -DMKW_IOS_BUNDLE_IDENTIFIER=com.rhythmsesang.wii \
             -DFETCHCONTENT_FULLY_DISCONNECTED=OFF
 
       - name: Build
@@ -64,10 +64,10 @@ jobs:
           lipo -info "$APP/$EXE"
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
-          zip -qry RhythmWorldWii-unsigned.ipa Payload
-          ls -lh RhythmWorldWii-unsigned.ipa
+          zip -qry RhythmSesangWii-unsigned.ipa Payload
+          ls -lh RhythmSesangWii-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RhythmWorldWii-unsigned-ipa
-          path: RhythmWorldWii-unsigned.ipa
+          name: RhythmSesangWii-unsigned-ipa
+          path: RhythmSesangWii-unsigned.ipa
