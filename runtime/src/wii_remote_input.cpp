@@ -78,56 +78,62 @@ struct TouchFingerState {
     bool active = false;
     bool settingsTouch = false;
     bool opacityTouch = false;
+    bool anywhereA = false;  // touch that landed outside every button: acts as A
 };
 
 std::array<TouchFingerState, 10> g_touchFingers{};
 std::atomic<uint32_t> g_touchHold{0};
 bool g_timingPanel = false;
 
+// Where each A-anywhere finger is, for the "A" marker: bit 32 = active, bits 16..31 = x, bits 0..15 = y
+// (normalized 0..1 scaled to 16 bits). One slot per entry of g_touchFingers.
+std::array<std::atomic<uint64_t>, 10> g_touchMarks{};
+
+void SetTouchMark(const TouchFingerState* finger, bool active, float x, float y) {
+    const size_t slot = static_cast<size_t>(finger - g_touchFingers.data());
+    if (slot >= g_touchMarks.size()) return;
+    uint64_t packed = 0;
+    if (active) {
+        const uint64_t xq = static_cast<uint64_t>(std::clamp(x, 0.0f, 1.0f) * 65535.0f);
+        const uint64_t yq = static_cast<uint64_t>(std::clamp(y, 0.0f, 1.0f) * 65535.0f);
+        packed = (1ull << 32) | (xq << 16) | yq;
+    }
+    g_touchMarks[slot].store(packed, std::memory_order_release);
+}
+
+// "Menu" button (opens the settings panel), top centre, clear of B and +/-.
+constexpr float kMenuLeft = 0.455f, kMenuTop = 0.015f, kMenuRight = 0.545f, kMenuBottom = 0.105f;
+
+// Round button: centre in normalized coordinates, radius from ButtonRadius().
 struct TouchButton {
-    float left, top, right, bottom;
+    float cx, cy;
     uint32_t buttons;
     const char* label;
 };
 
-// Shared drawing and hit-test bounds, in normalized landscape coordinates.
-std::array<TouchButton, 8> TouchButtons() {
-    if (!RuntimeConfigFile::Display16By9()) {
-        float contentLeft=0, contentRight=1;
-        aurora_get_content_horizontal_bounds(&contentLeft, &contentRight);
-        // Use the real presentation bounds; retain usable controls before the first
-        // image or on a display with narrow/no side bars.
-        const float leftBar = std::clamp(contentLeft, 0.16f, 0.28f);
-        const float rightBar = std::clamp(1.0f-contentRight, 0.16f, 0.28f);
-        const float l=0.025f, r=leftBar-0.015f, third=(r-l)/3.0f;
-        const float menuLeft=1.0f-rightBar+0.015f, menuRight=0.98f;
-        const float middle=(menuLeft+menuRight)*0.5f;
-        const float leftActionEnd = contentLeft > 0.04f ? contentLeft-0.008f : leftBar-0.008f;
-        const float rightActionStart = contentRight < 0.96f ? contentRight+0.008f : 1.0f-rightBar+0.008f;
-        const uint32_t sceneManager = MemoryInline::FlatRead32(0x8031BFBCu);
-        const uint32_t tickFlow = MemoryInline::FlatRead32(0x8031BFD4u);
-        const int sceneId = sceneManager && Memory::Contains(sceneManager + 4u, 4)
-            ? static_cast<int>(MemoryInline::FlatRead32(sceneManager + 4u)) : -1;
-        const bool paused = tickFlow && Memory::Contains(tickFlow + 109u, 1)
-            && MemoryInline::FlatRead8(tickFlow + 109u) != 0;
-        const bool combo = RuntimeConfigFile::TouchLeftCombo() && RhfSkipRequest::IsGame(sceneId) && !paused;
-        return {{
-            {rightActionStart, 0.43f, 0.98f, 0.96f, kWpadA, "A"},
-            {0.02f, 0.56f, leftActionEnd, 0.96f, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B"},
-            {l, 0.20f, l+third, 0.32f, kWpadLeft, "<"},
-            {r-third, 0.20f, r, 0.32f, kWpadRight, ">"},
-            {l+third, 0.08f, r-third, 0.20f, kWpadUp, "^"},
-            {l+third, 0.32f, r-third, 0.44f, kWpadDown, "v"},
-            {menuLeft, 0.18f, middle-0.007f, 0.30f, kWpadMinus, "-"},
-            {middle+0.007f, 0.18f, menuRight, 0.30f, kWpadPlus, "+"},
-        }};
-    }
-    // Screen-anchored controls retain their touch area in either display mode.
-    // At 874x402 points, each navigation target is at least 48 points tall/wide.
-    const float l=0.05f, r=0.23f, third=(r-l)/3.0f;
-    const float menuLeft=0.77f, menuRight=0.95f;
-    const float middle=(menuLeft+menuRight)*0.5f;
-    const float leftActionEnd=0.24f, rightActionStart=0.76f;
+// Size of the overlay in ImGui units, refreshed by DrawTouchOverlay every frame so hit-testing
+// and drawing agree on the button size.
+std::atomic<float> g_displayW{1133.0f}, g_displayH{744.0f};
+
+constexpr float kButtonRadiusOfHeight = 0.0295f;  // 44 px diameter on a 1488 px tall screen
+constexpr float kButtonMinRadius = 20.0f;
+constexpr float kButtonHitScale = 1.6f;           // touch area is larger than the drawn circle
+
+float ButtonRadius() {
+    return std::max(kButtonRadiusOfHeight * g_displayH.load(std::memory_order_relaxed), kButtonMinRadius);
+}
+
+// Shared drawing and hit-test layout. B sits in the top-left corner, - and + in the top-right corner.
+// A is any touch outside these buttons (see HandleSdlEvent).
+std::array<TouchButton, 3> TouchButtons() {
+    const float width = g_displayW.load(std::memory_order_relaxed);
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    const float radius = ButtonRadius();
+    const float margin = 0.048f * height;
+    const float centerY = (radius + 0.006f * height) / height;
+    const float bX = (margin + radius) / width;
+    const float plusX = 1.0f - (margin + radius) / width;
+    const float minusX = plusX - 2.27f * radius / width;
     const uint32_t sceneManager = MemoryInline::FlatRead32(0x8031BFBCu);
     const uint32_t tickFlow = MemoryInline::FlatRead32(0x8031BFD4u);
     const int sceneId = sceneManager && Memory::Contains(sceneManager + 4u, 4)
@@ -136,14 +142,9 @@ std::array<TouchButton, 8> TouchButtons() {
         && MemoryInline::FlatRead8(tickFlow + 109u) != 0;
     const bool combo = RuntimeConfigFile::TouchLeftCombo() && RhfSkipRequest::IsGame(sceneId) && !paused;
     return {{
-        {rightActionStart, 0.59f, 0.95f, 0.95f, kWpadA, "A"},
-        {0.05f, 0.59f, leftActionEnd, 0.95f, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B"},
-        {l, 0.30f, l+third, 0.42f, kWpadLeft, "<"},
-        {r-third, 0.30f, r, 0.42f, kWpadRight, ">"},
-        {l+third, 0.18f, r-third, 0.30f, kWpadUp, "^"},
-        {l+third, 0.42f, r-third, 0.54f, kWpadDown, "v"},
-        {menuLeft, 0.30f, middle-0.007f, 0.44f, kWpadMinus, "-"},
-        {middle+0.007f, 0.30f, menuRight, 0.44f, kWpadPlus, "+"},
+        {bX, centerY, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B"},
+        {minusX, centerY, kWpadMinus, "-"},
+        {plusX, centerY, kWpadPlus, "+"},
     }};
 }
 
@@ -152,10 +153,18 @@ bool InRect(float x, float y, float left, float top, float right, float bottom) 
 }
 
 uint32_t ButtonsAt(float x, float y) {
+    const float width = g_displayW.load(std::memory_order_relaxed);
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    const float reach = ButtonRadius() * kButtonHitScale;
+    float best = reach * reach;
     uint32_t buttons = 0;
     for (const auto& button : TouchButtons()) {
-        if (InRect(x, y, button.left, button.top, button.right, button.bottom))
-            buttons |= button.buttons;
+        const float dx = (x - button.cx) * width, dy = (y - button.cy) * height;
+        const float distance = dx * dx + dy * dy;
+        if (distance <= best) {
+            best = distance;
+            buttons = button.buttons;
+        }
     }
     return buttons;
 }
@@ -977,11 +986,12 @@ bool ReadKeyboardSample(uint32_t chan, KpadSample& sample) {
 
 void HandleSdlEvent(const SDL_Event& event) {
 #if defined(MKW_PLATFORM_IOS)
-    if (event.type == SDL_EVENT_FINGER_DOWN && ButtonsAt(event.tfinger.x, event.tfinger.y)) {
+    if (event.type == SDL_EVENT_FINGER_DOWN) {
+        const uint32_t downButtons = ButtonsAt(event.tfinger.x, event.tfinger.y);
         const uint64_t now = SDL_GetTicksNS();
         const uint64_t stamp = event.tfinger.timestamp;
         RT_LOG(RT_TAG_AUDIO) << "touch timing: host_ms=" << now/1000000
-            << ", buttons=" << ButtonsAt(event.tfinger.x, event.tfinger.y)
+            << ", buttons=" << (downButtons ? downButtons : kWpadA)
             << ", delivery_ms=" << (stamp && now >= stamp ? (now-stamp)/1000000.0 : -1.0)
             << ", offset_ms=" << IosAudioSession::SyncOffsetMs() << std::endl;
     }
@@ -1002,15 +1012,15 @@ void HandleSdlEvent(const SDL_Event& event) {
             PublishTouchHold();
             break;
         }
-        const bool settingsButton = RuntimeConfigFile::Display16By9()
-            ? InRect(x, y, 0.84f, 0.04f, 0.95f, 0.16f)
-            : InRect(x, y, 0.92f, 0.025f, 0.98f, 0.145f);
+        const bool settingsButton = InRect(x, y, kMenuLeft, kMenuTop, kMenuRight, kMenuBottom);
         if (g_timingPanel || settingsButton || (tracked && tracked->settingsTouch)) {
             if (event.type == SDL_EVENT_FINGER_DOWN) {
                 if (settingsButton) {
                     g_timingPanel = !g_timingPanel;
                     for (auto& finger : g_touchFingers) {
                         finger.buttons = 0;
+                        finger.anywhereA = false;
+                        SetTouchMark(&finger, false, 0.0f, 0.0f);
                         if (finger.active) finger.settingsTouch = true;
                     }
                 } else if (g_timingPanel) {
@@ -1028,13 +1038,24 @@ void HandleSdlEvent(const SDL_Event& event) {
             }
             if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
                 finger->buttons = 0;
+                finger->anywhereA = false;
                 finger->settingsTouch = true;
+                SetTouchMark(finger, false, 0.0f, 0.0f);
             }
             PublishTouchHold();
             break;
         }
-        if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
-            finger->buttons = ButtonsAt(event.tfinger.x, event.tfinger.y);
+        // The button (or A) is decided where the finger lands and kept until it lifts, so a finger
+        // that slides off B does not turn into A, and a held A can wander anywhere.
+        if (!tracked || event.type == SDL_EVENT_FINGER_DOWN) {
+            if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
+                const uint32_t pressed = ButtonsAt(x, y);
+                finger->anywhereA = (pressed == 0);
+                finger->buttons = pressed ? pressed : kWpadA;
+                SetTouchMark(finger, finger->anywhereA, x, y);
+            }
+        } else if (tracked->anywhereA) {
+            SetTouchMark(tracked, true, x, y);
         }
         PublishTouchHold();
         break;
@@ -1043,6 +1064,7 @@ void HandleSdlEvent(const SDL_Event& event) {
     case SDL_EVENT_FINGER_CANCELED:
         if (auto* finger = FindTouchFinger(event.tfinger.fingerID)) {
             if (finger->opacityTouch) RuntimeConfigFile::SetTouchOpacity(RuntimeConfigFile::TouchOpacity());
+            SetTouchMark(finger, false, 0.0f, 0.0f);
             *finger = {};
         }
         PublishTouchHold();
@@ -1060,6 +1082,9 @@ void DrawTouchOverlay() {
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     if (size.x <= 0.0f || size.y <= 0.0f) return;
 
+    g_displayW.store(size.x, std::memory_order_relaxed);
+    g_displayH.store(size.y, std::memory_order_relaxed);
+
     const uint32_t hold = g_touchHold.load(std::memory_order_acquire);
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     const auto timingButton = [&](float left, float top, float right, float bottom, const char* label) {
@@ -1069,10 +1094,7 @@ void DrawTouchOverlay() {
         draw->AddText(ImVec2((a.x+b.x-text.x)*0.5f, (a.y+b.y-text.y)*0.5f),
                       IM_COL32(255,255,255,255), label);
     };
-    if (RuntimeConfigFile::Display16By9())
-        timingButton(0.84f, 0.04f, 0.95f, 0.16f, g_timingPanel ? "Close" : "Menu");
-    else
-        timingButton(0.92f, 0.025f, 0.98f, 0.145f, g_timingPanel ? "Close" : "Menu");
+    timingButton(kMenuLeft, kMenuTop, kMenuRight, kMenuBottom, g_timingPanel ? "Close" : "Menu");
     if (g_timingPanel) {
         draw->AddRectFilled(ImVec2(0,0), size, IM_COL32(0,0,0,95));
         draw->AddRectFilled(ImVec2(size.x*0.55f,size.y*0.16f),
@@ -1108,41 +1130,45 @@ void DrawTouchOverlay() {
     const auto controlColor = [](int r, int g, int b, int alpha) {
         return IM_COL32(r,g,b,static_cast<int>(std::min(255.0f,alpha*RuntimeConfigFile::TouchOpacity()/0.5f)));
     };
+    const float radius = ButtonRadius();
     for (const auto& button : TouchButtons()) {
-        const ImVec2 a(button.left * size.x, button.top * size.y);
-        const ImVec2 b(button.right * size.x, button.bottom * size.y);
+        const ImVec2 center(button.cx * size.x, button.cy * size.y);
         const bool pressed = (hold & button.buttons) == button.buttons;
-        const bool action = (button.buttons & (kWpadA | kWpadB)) != 0;
-        if (action) {
-            float contentLeft=0, contentRight=1;
-            aurora_get_content_horizontal_bounds(&contentLeft, &contentRight);
-            const bool leftSide = (button.buttons & kWpadB) != 0;
-            const float fadeWidth = std::min(0.025f*size.x, (b.x-a.x)*0.25f);
-            const float edge = leftSide ? b.x-fadeWidth : a.x+fadeWidth;
-            const ImU32 fill = pressed ? controlColor(255,255,255,125) : controlColor(210,225,245,52);
-            const ImU32 clear = controlColor(210,225,245,0);
-            if (leftSide) {
-                draw->AddRectFilled(a, ImVec2(edge,b.y), fill);
-                draw->AddRectFilledMultiColor(ImVec2(edge,a.y), b, fill, clear, clear, fill);
-            } else {
-                draw->AddRectFilled(ImVec2(edge,a.y), b, fill);
-                draw->AddRectFilledMultiColor(a, ImVec2(edge,b.y), clear, fill, fill, clear);
-            }
+        draw->AddCircleFilled(center, radius, pressed ? controlColor(110,110,110,240) : controlColor(28,28,28,235), 48);
+        draw->AddCircle(center, radius, controlColor(255,255,255, pressed ? 110 : 45), 48, std::max(1.0f, radius * 0.06f));
+        const ImU32 ink = controlColor(255, 255, 255, 245);
+        const char first = button.label[0];
+        const bool single = button.label[1] == '\0';
+        if (single && (first == '-' || first == '+')) {
+            const float half = radius * 0.42f, thick = radius * 0.07f;
+            draw->AddRectFilled(ImVec2(center.x - half, center.y - thick), ImVec2(center.x + half, center.y + thick), ink, thick);
+            if (first == '+')
+                draw->AddRectFilled(ImVec2(center.x - thick, center.y - half), ImVec2(center.x + thick, center.y + half), ink, thick);
         } else {
-            draw->AddRectFilled(a, b, pressed ? controlColor(255,255,255,125)
-                                              : controlColor(210,225,245,35), 9.0f);
-            draw->AddRect(a, b, controlColor(230,240,255,65), 9.0f);
+            const float labelSize = single ? radius * 0.95f : radius * 0.62f;
+            const float labelWidth = ImGui::CalcTextSize(button.label).x * (labelSize / ImGui::GetFontSize());
+            draw->AddText(ImGui::GetFont(), labelSize,
+                          ImVec2(center.x - labelWidth * 0.5f, center.y - labelSize * 0.5f), ink, button.label);
         }
-        const ImVec2 text = ImGui::CalcTextSize(button.label);
-        float labelX=(a.x+b.x)*0.5f;
-        if (action) {
-            float left=0, right=1;
-            aurora_get_content_horizontal_bounds(&left, &right);
-            labelX = (button.buttons & kWpadB) ? (a.x+std::clamp(left*size.x,a.x,b.x))*0.5f
-                                              : (std::clamp(right*size.x,a.x,b.x)+b.x)*0.5f;
+    }
+    // Every finger that is currently acting as A gets a soft glow where it touches and a plain "A"
+    // above it (the finger covers the spot itself).
+    for (const auto& mark : g_touchMarks) {
+        const uint64_t packed = mark.load(std::memory_order_acquire);
+        if (!(packed >> 32)) continue;
+        const float tx = static_cast<float>((packed >> 16) & 0xFFFFu) / 65535.0f * size.x;
+        const float ty = static_cast<float>(packed & 0xFFFFu) / 65535.0f * size.y;
+        constexpr int kGlowLayers = 20;
+        const float glowRadius = size.y * 0.10f;
+        for (int layer = 0; layer < kGlowLayers; ++layer) {
+            const float t = 1.0f - static_cast<float>(layer) / static_cast<float>(kGlowLayers);
+            draw->AddCircleFilled(ImVec2(tx, ty), glowRadius * t, IM_COL32(255, 255, 255, 3), 48);
         }
-        draw->AddText(ImVec2(labelX-text.x*0.5f, (a.y+b.y-text.y)*0.5f),
-                      controlColor(245, 248, 255, 220), button.label);
+        const float fontSize = std::max(size.y * 0.037f, 26.0f);
+        const float letterY = std::max(fontSize * 0.6f, ty - size.y * 0.0786f);
+        const float letterWidth = ImGui::CalcTextSize("A").x * (fontSize / ImGui::GetFontSize());
+        draw->AddText(ImGui::GetFont(), fontSize, ImVec2(tx - letterWidth * 0.5f, letterY - fontSize * 0.5f),
+                      IM_COL32(230, 230, 230, 235), "A");
     }
 #endif
 }
