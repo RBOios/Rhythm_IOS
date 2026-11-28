@@ -21,6 +21,8 @@ constexpr uint32_t kHold = 0x00, kTrig = 0x04, kRelease = 0x08, kAcc = 0x0C, kAc
                    kAccSpeed = 0x1C, kPos = 0x20, kAccVertical = 0x54, kDevType = 0x5C, kWpadErr = 0x5D,
                    kDpdValidFg = 0x5E, kDataFormat = 0x5F, kFsStick = 0x60, kFsAcc = 0x68, kFsAccValue = 0x74,
                    kFsAccSpeed = 0x78;
+// KPADStatus.horizon (Vec2) and .dist (f32).
+constexpr uint32_t kHorizon = 0x34, kDist = 0x48;
 // KPADStatus.ex_status.cl (KPADEXStatus, Classic Controller view).
 constexpr uint32_t kClHold = 0x60, kClTrig = 0x64, kClRelease = 0x68, kClLStick = 0x6C, kClRStick = 0x74,
                    kClLTrigger = 0x7C, kClRTrigger = 0x80;
@@ -120,6 +122,14 @@ int32_t WriteStatus(uint32_t chan, uint32_t addr, const WiiRemoteInput::KpadSamp
     // the game treats as "pointing away from the screen".
     WriteZeroFloats(addr + kPos, (kAccVertical + 8 - kPos) / 4);
     Memory::Write8(addr + kDpdValidFg, 0);
+    if (sample->hasPointer) {
+        // Touch-emulated IR pointer: cursor follows the finger. horizon = level remote, dist = 1.
+        Memory::WriteFloat32(addr + kPos, sample->pointer[0]);
+        Memory::WriteFloat32(addr + kPos + 4, sample->pointer[1]);
+        Memory::WriteFloat32(addr + kHorizon, 1.0f);
+        Memory::WriteFloat32(addr + kDist, 1.0f);
+        Memory::Write8(addr + kDpdValidFg, 1);
+    }
 
     const uint8_t devType = sample->hasClassic ? kDevClassic : sample->hasNunchuk ? kDevFreestyle : kDevCore;
     const uint8_t dataFormat =

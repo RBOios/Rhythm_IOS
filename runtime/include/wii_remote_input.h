@@ -53,6 +53,10 @@ struct KpadSample {
     int16_t clRStickRaw[2] = {};
     uint8_t clTriggerL = 0;      // 0..255; SDL only exposes the digital click
     uint8_t clTriggerR = 0;
+    // IR pointer emulated from the last touch (iOS). x: -1 (left) .. +1 (right) across the game
+    // picture, y: +up, scaled by the picture's aspect (4:3 -> +-0.75). Only valid once touched.
+    bool hasPointer = false;
+    float pointer[2] = {};
 };
 
 // What the game should see on `chan`: the controller SDL has there right now,

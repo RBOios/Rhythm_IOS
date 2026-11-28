@@ -96,6 +96,28 @@ bool PadHiddenByGamepad() { return !g_padEdit && SDL_HasGamepad(); }
 // (normalized 0..1 scaled to 16 bits). One slot per entry of g_touchFingers.
 std::array<std::atomic<uint64_t>, 10> g_touchMarks{};
 
+// Emulated IR pointer: the game moves its menu cursor (e.g. the "who are you?" icons) with the
+// Wii Remote pointer, so touching the screen must also move the pointer, not just press A.
+// Packed like the marks: bit 32 = valid, bits 16..31 = x, bits 0..15 = y, both normalized 0..1
+// over the GAME picture (letterbox removed). Stays valid after the finger lifts, like a real remote
+// resting on its last aim.
+std::atomic<uint64_t> g_pointerPacked{0};
+
+// Window-normalized touch -> position inside the letterboxed game picture (0..1).
+void SetPointerFromTouch(float x, float y, float windowW, float windowH, bool wide) {
+    if (windowW <= 0.0f || windowH <= 0.0f) return;
+    const float picAspect = wide ? (16.0f / 9.0f) : (4.0f / 3.0f);
+    const float winAspect = windowW / windowH;
+    float gw = 1.0f, gh = 1.0f;
+    if (winAspect > picAspect) gw = picAspect / winAspect;   // pillarbox
+    else gh = winAspect / picAspect;                         // letterbox
+    const float gx = std::clamp((x - (1.0f - gw) * 0.5f) / gw, 0.0f, 1.0f);
+    const float gy = std::clamp((y - (1.0f - gh) * 0.5f) / gh, 0.0f, 1.0f);
+    const uint64_t xq = static_cast<uint64_t>(gx * 65535.0f);
+    const uint64_t yq = static_cast<uint64_t>(gy * 65535.0f);
+    g_pointerPacked.store((1ull << 32) | (xq << 16) | yq, std::memory_order_release);
+}
+
 void SetTouchMark(const TouchFingerState* finger, bool active, float x, float y) {
     const size_t slot = static_cast<size_t>(finger - g_touchFingers.data());
     if (slot >= g_touchMarks.size()) return;
@@ -953,6 +975,17 @@ bool ReadKeyboardSample(uint32_t chan, KpadSample& sample) {
     if (keys[SDL_SCANCODE_RIGHT]) sample.hold |= kWpadRight;
 #if defined(MKW_PLATFORM_IOS)
     sample.hold |= g_touchHold.load(std::memory_order_acquire);
+    {
+        const uint64_t packed = g_pointerPacked.load(std::memory_order_acquire);
+        if (packed & (1ull << 32)) {
+            const float gx = static_cast<float>((packed >> 16) & 0xFFFF) / 65535.0f;
+            const float gy = static_cast<float>(packed & 0xFFFF) / 65535.0f;
+            const float aspect = RuntimeConfigFile::Display16By9() ? (16.0f / 9.0f) : (4.0f / 3.0f);
+            sample.hasPointer = true;
+            sample.pointer[0] = gx * 2.0f - 1.0f;
+            sample.pointer[1] = (0.5f - gy) * 2.0f / aspect;
+        }
+    }
     // Queue an early minus only in the game-entry / minigame scene family.
     // The original TickFlow skip handler still owns the actual transition.
     static RhfSkipRequest skipRequest;
@@ -1171,9 +1204,17 @@ void HandleSdlEvent(const SDL_Event& event) {
                 finger->anywhereA = (pressed == 0);
                 finger->buttons = pressed ? pressed : kWpadA;
                 SetTouchMark(finger, finger->anywhereA, x, y);
+                if (finger->anywhereA) {
+                    SetPointerFromTouch(x, y, g_displayW.load(std::memory_order_relaxed),
+                                        g_displayH.load(std::memory_order_relaxed),
+                                        RuntimeConfigFile::Display16By9());
+                }
             }
         } else if (tracked->anywhereA) {
             SetTouchMark(tracked, true, x, y);
+            SetPointerFromTouch(x, y, g_displayW.load(std::memory_order_relaxed),
+                                g_displayH.load(std::memory_order_relaxed),
+                                RuntimeConfigFile::Display16By9());
         }
         PublishTouchHold();
         break;
