@@ -78,12 +78,15 @@ struct TouchFingerState {
     bool active = false;
     bool settingsTouch = false;
     bool opacityTouch = false;
+    bool sizeTouch = false;   // dragging the pad-size slider (layout edit mode)
+    int dragButton = -1;      // pad button being moved (layout edit mode)
     bool anywhereA = false;  // touch that landed outside every button: acts as A
 };
 
 std::array<TouchFingerState, 10> g_touchFingers{};
 std::atomic<uint32_t> g_touchHold{0};
 bool g_timingPanel = false;
+bool g_padEdit = false;  // layout edit mode: drag B, - and + around, resize them
 
 // Where each A-anywhere finger is, for the "A" marker: bit 32 = active, bits 16..31 = x, bits 0..15 = y
 // (normalized 0..1 scaled to 16 bits). One slot per entry of g_touchFingers.
@@ -101,8 +104,15 @@ void SetTouchMark(const TouchFingerState* finger, bool active, float x, float y)
     g_touchMarks[slot].store(packed, std::memory_order_release);
 }
 
-// "Menu" button (opens the settings panel), top centre, clear of B and +/-.
-constexpr float kMenuLeft = 0.455f, kMenuTop = 0.015f, kMenuRight = 0.545f, kMenuBottom = 0.105f;
+// Menu button (opens the settings panel): a round button like B, top centre, clear of B and +/-.
+constexpr float kMenuCenterX = 0.5f;  // round, same size and top row as B and +/-; Y comes from MenuCenterY()
+
+// Layout edit mode screen regions (normalized).
+constexpr float kEditSliderL = 0.32f, kEditSliderR = 0.68f;
+bool InEditSize(float x, float y) { return x >= 0.28f && x <= 0.72f && y >= 0.52f && y <= 0.66f; }
+bool InEditReset(float x, float y) { return x >= 0.30f && x <= 0.48f && y >= 0.76f && y <= 0.88f; }
+bool InEditDone(float x, float y) { return x >= 0.52f && x <= 0.70f && y >= 0.76f && y <= 0.88f; }
+float EditScaleFromX(float x) { return 0.6f + 1.2f * std::clamp((x - kEditSliderL) / (kEditSliderR - kEditSliderL), 0.0f, 1.0f); }
 
 // Round button: centre in normalized coordinates, radius from ButtonRadius().
 struct TouchButton {
@@ -119,16 +129,18 @@ constexpr float kButtonRadiusOfHeight = 0.0295f;  // 44 px diameter on a 1488 px
 constexpr float kButtonMinRadius = 20.0f;
 constexpr float kButtonHitScale = 1.6f;           // touch area is larger than the drawn circle
 
-float ButtonRadius() {
+// Menu button size (never scaled) and pad button size (user scalable).
+float BaseButtonRadius() {
     return std::max(kButtonRadiusOfHeight * g_displayH.load(std::memory_order_relaxed), kButtonMinRadius);
 }
+float PadRadius() { return BaseButtonRadius() * RuntimeConfigFile::TouchScale(); }
 
 // Shared drawing and hit-test layout. B sits in the top-left corner, - and + in the top-right corner.
 // A is any touch outside these buttons (see HandleSdlEvent).
 std::array<TouchButton, 3> TouchButtons() {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
-    const float radius = ButtonRadius();
+    const float radius = PadRadius();
     const float margin = 0.048f * height;
     const float centerY = (radius + 0.006f * height) / height;
     const float bX = (margin + radius) / width;
@@ -141,11 +153,38 @@ std::array<TouchButton, 3> TouchButtons() {
     const bool paused = tickFlow && Memory::Contains(tickFlow + 109u, 1)
         && MemoryInline::FlatRead8(tickFlow + 109u) != 0;
     const bool combo = RuntimeConfigFile::TouchLeftCombo() && RhfSkipRequest::IsGame(sceneId) && !paused;
+    // Saved positions (from the layout editor) replace the defaults; keep every button on screen.
+    const auto place = [&](size_t index, float defX, float defY, float& outX, float& outY) {
+        const float savedX = RuntimeConfigFile::TouchPos(index * 2);
+        const float savedY = RuntimeConfigFile::TouchPos(index * 2 + 1);
+        outX = savedX >= 0.0f ? savedX : defX;
+        outY = savedY >= 0.0f ? savedY : defY;
+        const float rx = std::min(radius / width, 0.5f), ry = std::min(radius / height, 0.5f);
+        outX = std::clamp(outX, rx, 1.0f - rx);
+        outY = std::clamp(outY, ry, 1.0f - ry);
+    };
+    float bx, by, mx, my, px, py;
+    place(0, bX, centerY, bx, by);
+    place(1, minusX, centerY, mx, my);
+    place(2, plusX, centerY, px, py);
     return {{
-        {bX, centerY, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B"},
-        {minusX, centerY, kWpadMinus, "-"},
-        {plusX, centerY, kWpadPlus, "+"},
+        {bx, by, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B"},
+        {mx, my, kWpadMinus, "-"},
+        {px, py, kWpadPlus, "+"},
     }};
+}
+
+float MenuCenterY() {
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    return (BaseButtonRadius() + 0.006f * height) / height;
+}
+
+bool InMenuButton(float x, float y) {
+    const float width = g_displayW.load(std::memory_order_relaxed);
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    const float reach = BaseButtonRadius() * kButtonHitScale;
+    const float dx = (x - kMenuCenterX) * width, dy = (y - MenuCenterY()) * height;
+    return dx * dx + dy * dy <= reach * reach;
 }
 
 bool InRect(float x, float y, float left, float top, float right, float bottom) {
@@ -155,7 +194,7 @@ bool InRect(float x, float y, float left, float top, float right, float bottom) 
 uint32_t ButtonsAt(float x, float y) {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
-    const float reach = ButtonRadius() * kButtonHitScale;
+    const float reach = PadRadius() * kButtonHitScale;
     float best = reach * reach;
     uint32_t buttons = 0;
     for (const auto& button : TouchButtons()) {
@@ -1001,7 +1040,7 @@ void HandleSdlEvent(const SDL_Event& event) {
         const float x = event.tfinger.x, y = event.tfinger.y;
         auto* tracked = FindTouchFinger(event.tfinger.fingerID);
         const bool opacityStart = g_timingPanel && event.type == SDL_EVENT_FINGER_DOWN
-            && InRect(x, y, 0.58f, 0.82f, 0.96f, 0.94f);
+            && InRect(x, y, 0.58f, 0.80f, 0.96f, 0.94f);
         if (opacityStart || (tracked && tracked->opacityTouch)) {
             RuntimeConfigFile::SetTouchOpacity(0.1f + 0.9f * std::clamp((x - 0.60f) / 0.34f, 0.0f, 1.0f), false);
             if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
@@ -1012,7 +1051,58 @@ void HandleSdlEvent(const SDL_Event& event) {
             PublishTouchHold();
             break;
         }
-        const bool settingsButton = InRect(x, y, kMenuLeft, kMenuTop, kMenuRight, kMenuBottom);
+        if (g_padEdit) {
+            const bool down = event.type == SDL_EVENT_FINGER_DOWN;
+            auto* finger = tracked ? tracked : (down ? AcquireTouchFinger(event.tfinger.fingerID) : nullptr);
+            if (!finger) break;
+            finger->buttons = 0;
+            finger->anywhereA = false;
+            finger->settingsTouch = true;
+            SetTouchMark(finger, false, 0.0f, 0.0f);
+            if (down) {
+                if (InEditDone(x, y)) {
+                    g_padEdit = false;
+                } else if (InEditReset(x, y)) {
+                    RuntimeConfigFile::ResetTouchLayout();
+                } else if (InEditSize(x, y)) {
+                    finger->sizeTouch = true;
+                    RuntimeConfigFile::SetTouchScaleNoWrite(EditScaleFromX(x));
+                } else {
+                    // Pick the pad button nearest to the finger (within reach) to drag it.
+                    const float width = g_displayW.load(std::memory_order_relaxed);
+                    const float height = g_displayH.load(std::memory_order_relaxed);
+                    const float reach = PadRadius() * kButtonHitScale;
+                    float best = reach * reach;
+                    const auto buttons = TouchButtons();
+                    for (size_t i = 0; i < buttons.size(); ++i) {
+                        const float dx = (x - buttons[i].cx) * width, dy = (y - buttons[i].cy) * height;
+                        const float distance = dx * dx + dy * dy;
+                        if (distance <= best) {
+                            best = distance;
+                            finger->dragButton = static_cast<int>(i);
+                        }
+                    }
+                    if (finger->dragButton >= 0) {
+                        RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2, x);
+                        RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2 + 1, y);
+                        // keep the other two buttons where they are shown now
+                        for (size_t i = 0; i < buttons.size(); ++i) {
+                            if (static_cast<int>(i) == finger->dragButton) continue;
+                            RuntimeConfigFile::SetTouchPosNoWrite(i * 2, buttons[i].cx);
+                            RuntimeConfigFile::SetTouchPosNoWrite(i * 2 + 1, buttons[i].cy);
+                        }
+                    }
+                }
+            } else if (finger->sizeTouch) {
+                RuntimeConfigFile::SetTouchScaleNoWrite(EditScaleFromX(x));
+            } else if (finger->dragButton >= 0) {
+                RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2, x);
+                RuntimeConfigFile::SetTouchPosNoWrite(finger->dragButton * 2 + 1, y);
+            }
+            PublishTouchHold();
+            break;
+        }
+        const bool settingsButton = !g_padEdit && InMenuButton(x, y);
         if (g_timingPanel || settingsButton || (tracked && tracked->settingsTouch)) {
             if (event.type == SDL_EVENT_FINGER_DOWN) {
                 if (settingsButton) {
@@ -1024,16 +1114,20 @@ void HandleSdlEvent(const SDL_Event& event) {
                         if (finger.active) finger.settingsTouch = true;
                     }
                 } else if (g_timingPanel) {
-                    if (InRect(x,y,0.58f,0.30f,0.70f,0.41f)) IosAudioSession::AdjustSyncOffset(-5.0f);
-                    else if (InRect(x,y,0.72f,0.30f,0.84f,0.41f)) IosAudioSession::AdjustSyncOffset(5.0f);
-                    else if (InRect(x,y,0.86f,0.30f,0.96f,0.41f)) IosAudioSession::ResetSyncOffset();
-                    else if (InRect(x,y,0.58f,0.48f,0.96f,0.57f))
+                    if (InRect(x,y,0.58f,0.26f,0.70f,0.35f)) IosAudioSession::AdjustSyncOffset(-5.0f);
+                    else if (InRect(x,y,0.72f,0.26f,0.84f,0.35f)) IosAudioSession::AdjustSyncOffset(5.0f);
+                    else if (InRect(x,y,0.86f,0.26f,0.96f,0.35f)) IosAudioSession::ResetSyncOffset();
+                    else if (InRect(x,y,0.58f,0.40f,0.96f,0.49f))
                         settings_overlay::SetShowFps(!settings_overlay::ShowFps());
-                    else if (InRect(x,y,0.58f,0.59f,0.96f,0.69f))
+                    else if (InRect(x,y,0.58f,0.50f,0.96f,0.59f))
                         RuntimeConfigFile::SetTouchLeftCombo(!RuntimeConfigFile::TouchLeftCombo());
-                    else if (InRect(x,y,0.58f,0.71f,0.96f,0.81f))
+                    else if (InRect(x,y,0.58f,0.60f,0.96f,0.69f))
                         RuntimeConfigFile::SetDisplay16By9(!RuntimeConfigFile::Display16By9());
-                    else if (!InRect(x,y,0.55f,0.16f,0.98f,0.96f)) g_timingPanel = false;
+                    else if (InRect(x,y,0.58f,0.70f,0.96f,0.79f)) {
+                        g_timingPanel = false;
+                        g_padEdit = true;  // pad layout editor
+                    }
+                    else if (!InRect(x,y,0.55f,0.14f,0.98f,0.96f)) g_timingPanel = false;
                 }
             }
             if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
@@ -1064,6 +1158,7 @@ void HandleSdlEvent(const SDL_Event& event) {
     case SDL_EVENT_FINGER_CANCELED:
         if (auto* finger = FindTouchFinger(event.tfinger.fingerID)) {
             if (finger->opacityTouch) RuntimeConfigFile::SetTouchOpacity(RuntimeConfigFile::TouchOpacity());
+            if (finger->sizeTouch || finger->dragButton >= 0) RuntimeConfigFile::PersistTouchLayout();
             SetTouchMark(finger, false, 0.0f, 0.0f);
             *finger = {};
         }
@@ -1094,43 +1189,62 @@ void DrawTouchOverlay() {
         draw->AddText(ImVec2((a.x+b.x-text.x)*0.5f, (a.y+b.y-text.y)*0.5f),
                       IM_COL32(255,255,255,255), label);
     };
-    timingButton(kMenuLeft, kMenuTop, kMenuRight, kMenuBottom, g_timingPanel ? "Close" : "Menu");
+    const auto controlColor = [](int r, int g, int b, int alpha) {
+        return IM_COL32(r,g,b,static_cast<int>(std::min(255.0f,alpha*RuntimeConfigFile::TouchOpacity()/0.5f)));
+    };
+    // Round Menu button, drawn exactly like B and +/- (same colours, same opacity setting).
+    // Three bars normally, a cross while the panel is open.
+    const auto drawMenuButton = [&]() {
+        const float radius = BaseButtonRadius();
+        const ImVec2 center(kMenuCenterX * size.x, MenuCenterY() * size.y);
+        draw->AddCircleFilled(center, radius, g_timingPanel ? controlColor(110,110,110,240) : controlColor(28,28,28,235), 48);
+        draw->AddCircle(center, radius, controlColor(255,255,255, g_timingPanel ? 110 : 45), 48, std::max(1.0f, radius * 0.06f));
+        const ImU32 ink = controlColor(255, 255, 255, 245);
+        const float half = radius * 0.42f, thick = radius * 0.07f;
+        if (g_timingPanel) {
+            draw->AddLine(ImVec2(center.x - half, center.y - half), ImVec2(center.x + half, center.y + half), ink, thick * 2.0f);
+            draw->AddLine(ImVec2(center.x - half, center.y + half), ImVec2(center.x + half, center.y - half), ink, thick * 2.0f);
+        } else {
+            const float gap = radius * 0.28f;
+            for (int i = -1; i <= 1; ++i)
+                draw->AddRectFilled(ImVec2(center.x - half, center.y + i * gap - thick),
+                                    ImVec2(center.x + half, center.y + i * gap + thick), ink, thick);
+        }
+    };
     if (g_timingPanel) {
         draw->AddRectFilled(ImVec2(0,0), size, IM_COL32(0,0,0,95));
-        draw->AddRectFilled(ImVec2(size.x*0.55f,size.y*0.16f),
+        draw->AddRectFilled(ImVec2(size.x*0.55f,size.y*0.14f),
                             ImVec2(size.x*0.98f,size.y*0.96f), IM_COL32(22,27,35,248), 18.0f);
         const auto label = [&](float x, float y, const char* text, ImU32 color) {
             draw->AddText(ImVec2(size.x*x,size.y*y),color,text);
         };
         char text[120];
         std::snprintf(text,sizeof(text),"Input sync   +%.1f ms",IosAudioSession::SyncOffsetMs());
-        label(0.58f,0.20f,text,IM_COL32(255,255,255,255));
-        label(0.58f,0.255f,"Saved for this audio output",IM_COL32(170,188,210,255));
-        timingButton(0.58f,0.30f,0.70f,0.41f,"-5 ms");
-        timingButton(0.72f,0.30f,0.84f,0.41f,"+5 ms");
-        timingButton(0.86f,0.30f,0.96f,0.41f,"Reset");
-        label(0.58f,0.445f,"Judged late: +5. Early: -5.",IM_COL32(190,205,224,255));
-        timingButton(0.58f,0.48f,0.96f,0.57f,
+        label(0.58f,0.17f,text,IM_COL32(255,255,255,255));
+        label(0.58f,0.215f,"Saved for this audio output",IM_COL32(170,188,210,255));
+        timingButton(0.58f,0.26f,0.70f,0.35f,"-5 ms");
+        timingButton(0.72f,0.26f,0.84f,0.35f,"+5 ms");
+        timingButton(0.86f,0.26f,0.96f,0.35f,"Reset");
+        label(0.58f,0.365f,"Judged late: +5. Early: -5.",IM_COL32(190,205,224,255));
+        timingButton(0.58f,0.40f,0.96f,0.49f,
                      settings_overlay::ShowFps() ? "FPS counter   On" : "FPS counter   Off");
-        timingButton(0.58f,0.59f,0.96f,0.69f,
+        timingButton(0.58f,0.50f,0.96f,0.59f,
                      RuntimeConfigFile::TouchLeftCombo() ? "In-game left button   A+B" : "In-game left button   B");
-        timingButton(0.58f,0.71f,0.96f,0.81f,
+        timingButton(0.58f,0.60f,0.96f,0.69f,
                      RuntimeConfigFile::Display16By9() ? "Display   16:9" : "Display   4:3");
+        timingButton(0.58f,0.70f,0.96f,0.79f,"Pad size / position");
         std::snprintf(text,sizeof(text),"Button opacity   %.0f%%", RuntimeConfigFile::TouchOpacity()*100.0f);
-        label(0.58f,0.825f,text,IM_COL32(220,230,240,255));
+        label(0.58f,0.805f,text,IM_COL32(220,230,240,255));
         const float sliderX = 0.60f + 0.34f * (RuntimeConfigFile::TouchOpacity()-0.1f)/0.9f;
-        draw->AddLine(ImVec2(size.x*0.60f,size.y*0.90f), ImVec2(size.x*0.94f,size.y*0.90f), IM_COL32(125,145,165,255), 4.0f);
-        draw->AddCircleFilled(ImVec2(size.x*sliderX,size.y*0.90f),size.y*0.018f,IM_COL32(255,225,80,255));
-        std::snprintf(text,sizeof(text),"%s  /  output latency %.1f ms",
-                      IosAudioSession::RecommendedQueueMs()>32 ? "Wireless" : "Speaker / wired",
-                      IosAudioSession::ReportedLatencyMs());
+        draw->AddLine(ImVec2(size.x*0.60f,size.y*0.89f), ImVec2(size.x*0.94f,size.y*0.89f), IM_COL32(125,145,165,255), 4.0f);
+        draw->AddCircleFilled(ImVec2(size.x*sliderX,size.y*0.89f),size.y*0.018f,IM_COL32(255,225,80,255));
 
+        drawMenuButton();
         return;
     }
-    const auto controlColor = [](int r, int g, int b, int alpha) {
-        return IM_COL32(r,g,b,static_cast<int>(std::min(255.0f,alpha*RuntimeConfigFile::TouchOpacity()/0.5f)));
-    };
-    const float radius = ButtonRadius();
+    if (!g_padEdit) drawMenuButton();
+    const float radius = PadRadius();
+    if (g_padEdit) draw->AddRectFilled(ImVec2(0,0), size, IM_COL32(0,0,0,70));
     for (const auto& button : TouchButtons()) {
         const ImVec2 center(button.cx * size.x, button.cy * size.y);
         const bool pressed = (hold & button.buttons) == button.buttons;
@@ -1150,6 +1264,23 @@ void DrawTouchOverlay() {
             draw->AddText(ImGui::GetFont(), labelSize,
                           ImVec2(center.x - labelWidth * 0.5f, center.y - labelSize * 0.5f), ink, button.label);
         }
+    }
+    if (g_padEdit) {
+        const auto textAt = [&](float nx, float ny, const char* t, ImU32 color) {
+            const ImVec2 sz = ImGui::CalcTextSize(t);
+            draw->AddText(ImVec2(nx * size.x - sz.x * 0.5f, ny * size.y - sz.y * 0.5f), color, t);
+        };
+        textAt(0.5f, 0.30f, "Drag B, - and + to move them", IM_COL32(255,255,255,255));
+        char text[64];
+        std::snprintf(text, sizeof(text), "Pad size   %.0f%%", RuntimeConfigFile::TouchScale() * 100.0f);
+        textAt(0.5f, 0.56f, text, IM_COL32(235,240,245,255));
+        const float lineY = size.y * 0.62f;
+        const float knobX = size.x * (kEditSliderL + (kEditSliderR - kEditSliderL) *
+                                      (RuntimeConfigFile::TouchScale() - 0.6f) / 1.2f);
+        draw->AddLine(ImVec2(size.x * kEditSliderL, lineY), ImVec2(size.x * kEditSliderR, lineY), IM_COL32(150,165,185,255), 4.0f);
+        draw->AddCircleFilled(ImVec2(knobX, lineY), size.y * 0.022f, IM_COL32(255,225,80,255));
+        timingButton(0.30f, 0.76f, 0.48f, 0.88f, "Reset");
+        timingButton(0.52f, 0.76f, 0.70f, 0.88f, "Done");
     }
     // Every finger that is currently acting as A gets a soft glow where it touches and a plain "A"
     // above it (the finger covers the spot itself).

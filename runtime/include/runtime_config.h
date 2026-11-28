@@ -51,6 +51,8 @@ struct RuntimeUserConfig {
     std::optional<bool> showFps;
     std::optional<bool> touchLeftCombo;
     std::optional<float> touchOpacity;
+    std::optional<float> touchScale;               // virtual pad size multiplier
+    std::array<std::optional<float>, 6> touchPos;  // B x,y / - x,y / + x,y (normalized centre, <0 = default)
     std::optional<bool> display16By9;
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
@@ -541,6 +543,12 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.touchOpacity = FindConfigFloat(document, "input", "touch_opacity");
+    config.touchScale = FindConfigFloat(document, "input", "touch_scale");
+    {
+        static constexpr const char* kKeys[6] = {"touch_b_x", "touch_b_y", "touch_minus_x",
+                                                 "touch_minus_y", "touch_plus_x", "touch_plus_y"};
+        for (size_t i = 0; i < 6; ++i) config.touchPos[i] = FindConfigFloat(document, "input", kKeys[i]);
+    }
     config.display16By9 = FindConfigValue<bool>(document, "video", "display_16_by_9");
     config.touchLeftCombo = FindConfigValue<bool>(document, "input", "touch_left_combo");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
@@ -811,6 +819,35 @@ inline bool SetTouchOpacity(float value, bool persist = true) {
     if (!std::isfinite(value)) return false;
     Mutable().touchOpacity = std::clamp(value, 0.1f, 1.0f);
     return !persist || WriteSetting("input", "touch_opacity", std::to_string(*Mutable().touchOpacity));
+}
+// Virtual pad layout (size and per-button position), edited from the in-game menu.
+inline float TouchScale() {
+    const float v = Get().touchScale.value_or(1.0f);
+    return std::isfinite(v) ? std::clamp(v, 0.6f, 1.8f) : 1.0f;
+}
+inline void SetTouchScaleNoWrite(float value) {
+    if (std::isfinite(value)) Mutable().touchScale = std::clamp(value, 0.6f, 1.8f);
+}
+// Saved centre coordinate of pad button part i (0..5), or a negative value for "default".
+inline float TouchPos(size_t i) {
+    if (i >= 6) return -1.0f;
+    const float v = Get().touchPos[i].value_or(-1.0f);
+    return (std::isfinite(v) && v >= 0.0f && v <= 1.0f) ? v : -1.0f;
+}
+inline void SetTouchPosNoWrite(size_t i, float value) {
+    if (i < 6 && std::isfinite(value)) Mutable().touchPos[i] = std::clamp(value, 0.0f, 1.0f);
+}
+inline bool PersistTouchLayout() {
+    static constexpr const char* kKeys[6] = {"touch_b_x", "touch_b_y", "touch_minus_x",
+                                             "touch_minus_y", "touch_plus_x", "touch_plus_y"};
+    bool ok = WriteSetting("input", "touch_scale", std::to_string(TouchScale()));
+    for (size_t i = 0; i < 6; ++i) ok = WriteSetting("input", kKeys[i], std::to_string(TouchPos(i))) && ok;
+    return ok;
+}
+inline bool ResetTouchLayout() {
+    Mutable().touchScale = 1.0f;
+    for (auto& pos : Mutable().touchPos) pos = -1.0f;
+    return PersistTouchLayout();
 }
 inline bool TouchLeftCombo() { return Get().touchLeftCombo.value_or(false); }
 inline bool SetTouchLeftCombo(bool value) {
