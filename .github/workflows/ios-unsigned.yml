@@ -44,9 +44,24 @@ jobs:
 
       - name: Package unsigned ipa
         run: |
-          APP=$(find build/ios -maxdepth 4 -type d -name "*.app" | head -n1)
-          echo "app bundle: $APP"
-          test -n "$APP"
+          set -euo pipefail
+          echo "== .app bundles in the build tree"
+          find build/ios -maxdepth 3 -name "*.app" -print
+          APP=build/ios/WiiCompiled.app
+          test -d "$APP"
+          echo "== bundle contents"; ls -la "$APP" | head -30
+          echo "== Info.plist"; cat "$APP/Info.plist"
+          EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          echo "CFBundleExecutable=$EXE"
+          if [ ! -f "$APP/$EXE" ]; then
+            echo "::warning::CFBundleExecutable '$EXE' is not in the bundle, pointing it at WiiCompiled"
+            test -f "$APP/WiiCompiled"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable WiiCompiled" "$APP/Info.plist"
+            EXE=WiiCompiled
+          fi
+          chmod +x "$APP/$EXE"
+          file "$APP/$EXE"
+          lipo -info "$APP/$EXE"
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
           zip -qry RhythmWorldWii-unsigned.ipa Payload
