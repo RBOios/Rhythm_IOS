@@ -208,7 +208,8 @@ void SetTouchMark(const TouchFingerState* finger, bool active, float x, float y)
 }
 
 // Menu button (opens the settings panel): a round button like B, top centre, clear of B and +/-.
-constexpr float kMenuCenterX = 0.5f;  // round, same size and top row as B and +/-; Y comes from MenuCenterY()
+// X comes from MenuCenterX() (top-left corner), Y from MenuCenterY() (top row).
+float MenuCenterX();
 
 // Layout edit mode screen regions (normalized).
 constexpr float kEditSliderL = 0.32f, kEditSliderR = 0.68f;
@@ -243,7 +244,7 @@ float PadRadius(size_t index) { return BaseButtonRadius() * RuntimeConfigFile::T
 size_t g_padSel = 0;
 constexpr const char* kPadNames[3] = {"B", "-", "+"};
 
-// Shared drawing and hit-test layout. B sits in the top-left corner, - and + in the top-right corner.
+// Shared drawing and hit-test layout. B sits in the bottom-left corner (Menu takes the top-left), - and + in the top-right corner.
 // A is any touch outside these buttons (see HandleSdlEvent).
 std::array<TouchButton, 3> TouchButtons() {
     const float width = g_displayW.load(std::memory_order_relaxed);
@@ -273,7 +274,7 @@ std::array<TouchButton, 3> TouchButtons() {
         outY = std::clamp(outY, ry, 1.0f - ry);
     };
     float bx, by, mx, my, px, py;
-    place(0, bX, centerYOf(0), bx, by);
+    place(0, bX, 1.0f - centerYOf(0), bx, by);  // B: bottom-left corner
     place(1, minusX, centerYOf(1), mx, my);
     place(2, plusX, centerYOf(2), px, py);
     return {{
@@ -281,6 +282,12 @@ std::array<TouchButton, 3> TouchButtons() {
         {mx, my, kWpadMinus, "-", radii[1]},
         {px, py, kWpadPlus, "+", radii[2]},
     }};
+}
+
+float MenuCenterX() {
+    const float width = g_displayW.load(std::memory_order_relaxed);
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    return (0.048f * height + BaseButtonRadius()) / width;
 }
 
 float MenuCenterY() {
@@ -292,7 +299,7 @@ bool InMenuButton(float x, float y) {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
     const float reach = BaseButtonRadius() * kButtonHitScale;
-    const float dx = (x - kMenuCenterX) * width, dy = (y - MenuCenterY()) * height;
+    const float dx = (x - MenuCenterX()) * width, dy = (y - MenuCenterY()) * height;
     return dx * dx + dy * dy <= reach * reach;
 }
 
@@ -1285,10 +1292,10 @@ void HandleSdlEvent(const SDL_Event& event) {
         } else if (tracked->anywhereA) {
             SetTouchMark(tracked, true, x, y);
             if (tracked->menuTouch) {
-                // One D-pad step per ~7% of the screen height dragged along the dominant axis.
+                // One D-pad step per ~15% of the screen height dragged along the dominant axis.
                 const float w = g_displayW.load(std::memory_order_relaxed);
                 const float h = g_displayH.load(std::memory_order_relaxed);
-                const float stepPx = std::max(44.0f, 0.07f * h);
+                const float stepPx = std::max(60.0f, 0.15f * h);
                 for (int guard = 0; guard < 8; ++guard) {
                     const float dx = (x - tracked->anchorX) * w, dy = (y - tracked->anchorY) * h;
                     if (std::max(std::fabs(dx), std::fabs(dy)) < stepPx) break;
@@ -1350,7 +1357,7 @@ void DrawTouchOverlay() {
     // Three bars normally, a cross while the panel is open.
     const auto drawMenuButton = [&]() {
         const float radius = BaseButtonRadius();
-        const ImVec2 center(kMenuCenterX * size.x, MenuCenterY() * size.y);
+        const ImVec2 center(MenuCenterX() * size.x, MenuCenterY() * size.y);
         draw->AddCircleFilled(center, radius, g_timingPanel ? controlColor(110,110,110,240) : controlColor(28,28,28,235), 48);
         draw->AddCircle(center, radius, controlColor(255,255,255, g_timingPanel ? 110 : 45), 48, std::max(1.0f, radius * 0.06f));
         const ImU32 ink = controlColor(255, 255, 255, 245);
