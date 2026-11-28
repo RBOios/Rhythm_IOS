@@ -1114,9 +1114,11 @@ void HandleSdlEvent(const SDL_Event& event) {
                         if (finger.active) finger.settingsTouch = true;
                     }
                 } else if (g_timingPanel) {
-                    if (InRect(x,y,0.58f,0.26f,0.70f,0.35f)) IosAudioSession::AdjustSyncOffset(-5.0f);
-                    else if (InRect(x,y,0.72f,0.26f,0.84f,0.35f)) IosAudioSession::AdjustSyncOffset(5.0f);
-                    else if (InRect(x,y,0.86f,0.26f,0.96f,0.35f)) IosAudioSession::ResetSyncOffset();
+                    if (InRect(x,y,0.580f,0.26f,0.648f,0.35f)) IosAudioSession::AdjustSyncOffset(-1.0f);
+                    else if (InRect(x,y,0.658f,0.26f,0.726f,0.35f)) IosAudioSession::AdjustSyncOffset(-0.1f);
+                    else if (InRect(x,y,0.736f,0.26f,0.804f,0.35f)) IosAudioSession::AdjustSyncOffset(0.1f);
+                    else if (InRect(x,y,0.814f,0.26f,0.882f,0.35f)) IosAudioSession::AdjustSyncOffset(1.0f);
+                    else if (InRect(x,y,0.892f,0.26f,0.960f,0.35f)) IosAudioSession::ResetSyncOffset();
                     else if (InRect(x,y,0.58f,0.40f,0.96f,0.49f))
                         settings_overlay::SetShowFps(!settings_overlay::ShowFps());
                     else if (InRect(x,y,0.58f,0.50f,0.96f,0.59f))
@@ -1219,21 +1221,23 @@ void DrawTouchOverlay() {
             draw->AddText(ImVec2(size.x*x,size.y*y),color,text);
         };
         char text[120];
-        std::snprintf(text,sizeof(text),"Input sync   +%.1f ms",IosAudioSession::SyncOffsetMs());
+        std::snprintf(text,sizeof(text),"입력 싱크   +%.1f ms",IosAudioSession::SyncOffsetMs());
         label(0.58f,0.17f,text,IM_COL32(255,255,255,255));
-        label(0.58f,0.215f,"Saved for this audio output",IM_COL32(170,188,210,255));
-        timingButton(0.58f,0.26f,0.70f,0.35f,"-5 ms");
-        timingButton(0.72f,0.26f,0.84f,0.35f,"+5 ms");
-        timingButton(0.86f,0.26f,0.96f,0.35f,"Reset");
-        label(0.58f,0.365f,"Judged late: +5. Early: -5.",IM_COL32(190,205,224,255));
+        label(0.58f,0.215f,"현재 오디오 출력에 저장됩니다",IM_COL32(170,188,210,255));
+        timingButton(0.580f,0.26f,0.648f,0.35f,"-1");
+        timingButton(0.658f,0.26f,0.726f,0.35f,"-0.1");
+        timingButton(0.736f,0.26f,0.804f,0.35f,"+0.1");
+        timingButton(0.814f,0.26f,0.882f,0.35f,"+1");
+        timingButton(0.892f,0.26f,0.960f,0.35f,"초기화");
+        label(0.58f,0.365f,"늦게 판정되면 +, 빠르게 판정되면 -",IM_COL32(190,205,224,255));
         timingButton(0.58f,0.40f,0.96f,0.49f,
-                     settings_overlay::ShowFps() ? "FPS counter   On" : "FPS counter   Off");
+                     settings_overlay::ShowFps() ? "FPS 표시   켜짐" : "FPS 표시   꺼짐");
         timingButton(0.58f,0.50f,0.96f,0.59f,
-                     RuntimeConfigFile::TouchLeftCombo() ? "In-game left button   A+B" : "In-game left button   B");
+                     RuntimeConfigFile::TouchLeftCombo() ? "게임 중 왼쪽 버튼   A+B" : "게임 중 왼쪽 버튼   B");
         timingButton(0.58f,0.60f,0.96f,0.69f,
-                     RuntimeConfigFile::Display16By9() ? "Display   16:9" : "Display   4:3");
-        timingButton(0.58f,0.70f,0.96f,0.79f,"Pad size / position");
-        std::snprintf(text,sizeof(text),"Button opacity   %.0f%%", RuntimeConfigFile::TouchOpacity()*100.0f);
+                     RuntimeConfigFile::Display16By9() ? "화면 비율   16:9" : "화면 비율   4:3");
+        timingButton(0.58f,0.70f,0.96f,0.79f,"가상패드 크기 / 위치");
+        std::snprintf(text,sizeof(text),"버튼 불투명도   %.0f%%", RuntimeConfigFile::TouchOpacity()*100.0f);
         label(0.58f,0.805f,text,IM_COL32(220,230,240,255));
         const float sliderX = 0.60f + 0.34f * (RuntimeConfigFile::TouchOpacity()-0.1f)/0.9f;
         draw->AddLine(ImVec2(size.x*0.60f,size.y*0.89f), ImVec2(size.x*0.94f,size.y*0.89f), IM_COL32(125,145,165,255), 4.0f);
@@ -1270,17 +1274,17 @@ void DrawTouchOverlay() {
             const ImVec2 sz = ImGui::CalcTextSize(t);
             draw->AddText(ImVec2(nx * size.x - sz.x * 0.5f, ny * size.y - sz.y * 0.5f), color, t);
         };
-        textAt(0.5f, 0.30f, "Drag B, - and + to move them", IM_COL32(255,255,255,255));
+        textAt(0.5f, 0.30f, "B, -, + 버튼을 드래그해서 옮기세요", IM_COL32(255,255,255,255));
         char text[64];
-        std::snprintf(text, sizeof(text), "Pad size   %.0f%%", RuntimeConfigFile::TouchScale() * 100.0f);
+        std::snprintf(text, sizeof(text), "패드 크기   %.0f%%", RuntimeConfigFile::TouchScale() * 100.0f);
         textAt(0.5f, 0.56f, text, IM_COL32(235,240,245,255));
         const float lineY = size.y * 0.62f;
         const float knobX = size.x * (kEditSliderL + (kEditSliderR - kEditSliderL) *
                                       (RuntimeConfigFile::TouchScale() - 0.6f) / 1.2f);
         draw->AddLine(ImVec2(size.x * kEditSliderL, lineY), ImVec2(size.x * kEditSliderR, lineY), IM_COL32(150,165,185,255), 4.0f);
         draw->AddCircleFilled(ImVec2(knobX, lineY), size.y * 0.022f, IM_COL32(255,225,80,255));
-        timingButton(0.30f, 0.76f, 0.48f, 0.88f, "Reset");
-        timingButton(0.52f, 0.76f, 0.70f, 0.88f, "Done");
+        timingButton(0.30f, 0.76f, 0.48f, 0.88f, "초기화");
+        timingButton(0.52f, 0.76f, 0.70f, 0.88f, "완료");
     }
     // Every finger that is currently acting as A gets a soft glow where it touches and a plain "A"
     // above it (the finger covers the spot itself).

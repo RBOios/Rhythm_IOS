@@ -202,3 +202,11 @@ Not code, but the documentation this project depends on:
 ---
 
 If you believe a component is missing or misattributed here, please open an issue.
+
+
+## Noto Sans CJK KR (subset, in-game overlay font)
+
+A small glyph subset of Noto Sans CJK KR is embedded (aurora-main/lib/ui_font_ko.hpp) to draw Korean text in the
+in-game menu. Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. Licensed under
+the SIL Open Font License, Version 1.1 (https://openfontlicense.org). The subset was generated with
+runtime/tools/gen_ui_font_ko.py.

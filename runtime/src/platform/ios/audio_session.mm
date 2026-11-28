@@ -159,7 +159,8 @@ float ReportedLatencyMs() noexcept { return g_reportedLatencyMs.load(std::memory
 void AdjustSyncOffset(float deltaMs) noexcept {
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(g_routeMutex);
-        SaveOffsetLocked(SyncOffsetMs() + deltaMs);
+        // round to 0.1 ms so repeated 0.1 steps do not accumulate float error
+        SaveOffsetLocked(std::round((SyncOffsetMs() + deltaMs) * 10.0f) / 10.0f);
     }
 }
 

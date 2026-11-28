@@ -12,6 +12,7 @@
 
 #include "fs_helper.hpp"
 #include "internal.hpp"
+#include "ui_font_ko.hpp"
 #include "webgpu/gpu.hpp"
 #include "window.hpp"
 
@@ -46,6 +47,21 @@ void create_context() noexcept {
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+  // Default (Latin) font plus a small embedded Korean subset merged into it, so overlay text can be Korean.
+  io.Fonts->AddFontDefault();
+  {
+    static ImVector<ImWchar> koRanges;
+    ImFontGlyphRangesBuilder builder;
+    builder.AddText(kUiFontKoText);
+    builder.BuildRanges(&koRanges);
+    ImFontConfig koConfig;
+    koConfig.MergeMode = true;
+    koConfig.FontDataOwnedByAtlas = false;
+    koConfig.OversampleH = 2;
+    koConfig.OversampleV = 1;
+    io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(kUiFontKo), static_cast<int>(kUiFontKoSize), 14.0f,
+                                   &koConfig, koRanges.Data);
+  }
   remove_legacy_ini_file(g_config.userPath);
   remove_legacy_ini_file(g_config.cachePath);
   g_imguiLog = std::string{g_config.cachePath} + "/imgui.log";
