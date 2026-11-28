@@ -81,6 +81,10 @@ struct TouchFingerState {
     bool sizeTouch = false;   // dragging the pad-size slider (layout edit mode)
     int dragButton = -1;      // pad button being moved (layout edit mode)
     bool anywhereA = false;  // touch that landed outside every button: acts as A
+    // Menu screens: a tap (A) fires on release and a drag steps the D-pad, so the cursor can be moved.
+    bool menuTouch = false;  // this finger started in a menu scene (A deferred until release)
+    bool swiped = false;     // the finger already moved the cursor, so lifting must not press A
+    float anchorX = 0.0f, anchorY = 0.0f;  // last point a D-pad step was taken from (normalized)
 };
 
 std::array<TouchFingerState, 10> g_touchFingers{};
@@ -96,26 +100,45 @@ bool PadHiddenByGamepad() { return !g_padEdit && SDL_HasGamepad(); }
 // (normalized 0..1 scaled to 16 bits). One slot per entry of g_touchFingers.
 std::array<std::atomic<uint64_t>, 10> g_touchMarks{};
 
-// Emulated IR pointer: the game moves its menu cursor (e.g. the "who are you?" icons) with the
-// Wii Remote pointer, so touching the screen must also move the pointer, not just press A.
-// Packed like the marks: bit 32 = valid, bits 16..31 = x, bits 0..15 = y, both normalized 0..1
-// over the GAME picture (letterbox removed). Stays valid after the finger lifts, like a real remote
-// resting on its last aim.
-std::atomic<uint64_t> g_pointerPacked{0};
+// Touch menu navigation. HandleSdlEvent (event thread) queues D-pad steps / an A tap; the sampler
+// (game thread) plays them back as short presses with a gap, so the game, which polls once per
+// frame, sees every one as a separate press.
+std::atomic<uint32_t> g_navQueueA{0};      // queued A taps
+std::atomic<int32_t> g_navStepsLeft{0}, g_navStepsRight{0}, g_navStepsUp{0}, g_navStepsDown{0};
+constexpr uint64_t kNavPressMs = 70, kNavGapMs = 60;
 
-// Window-normalized touch -> position inside the letterboxed game picture (0..1).
-void SetPointerFromTouch(float x, float y, float windowW, float windowH, bool wide) {
-    if (windowW <= 0.0f || windowH <= 0.0f) return;
-    const float picAspect = wide ? (16.0f / 9.0f) : (4.0f / 3.0f);
-    const float winAspect = windowW / windowH;
-    float gw = 1.0f, gh = 1.0f;
-    if (winAspect > picAspect) gw = picAspect / winAspect;   // pillarbox
-    else gh = winAspect / picAspect;                         // letterbox
-    const float gx = std::clamp((x - (1.0f - gw) * 0.5f) / gw, 0.0f, 1.0f);
-    const float gy = std::clamp((y - (1.0f - gh) * 0.5f) / gh, 0.0f, 1.0f);
-    const uint64_t xq = static_cast<uint64_t>(gx * 65535.0f);
-    const uint64_t yq = static_cast<uint64_t>(gy * 65535.0f);
-    g_pointerPacked.store((1ull << 32) | (xq << 16) | yq, std::memory_order_release);
+// Menus (not minigames, not the Prologue) use tap-on-release + swipe-to-move. Pause counts as a menu.
+bool InMenuScene() {
+    const uint32_t sceneManager = MemoryInline::FlatRead32(0x8031BFBCu);
+    const uint32_t tickFlow = MemoryInline::FlatRead32(0x8031BFD4u);
+    if (!sceneManager || !Memory::Contains(sceneManager + 4u, 4)) return false;
+    const int sceneId = static_cast<int>(MemoryInline::FlatRead32(sceneManager + 4u));
+    const bool paused = tickFlow && Memory::Contains(tickFlow + 109u, 1)
+        && MemoryInline::FlatRead8(tickFlow + 109u) != 0;
+    if (paused) return true;
+    return sceneId > 0 ? (!RhfSkipRequest::IsGame(sceneId) && sceneId != 55) : false;
+}
+
+// Called by the sampler once per frame: the buttons to add for queued menu presses.
+uint32_t NextNavPress(uint64_t nowMs) {
+    static uint64_t pressUntil = 0, nextStart = 0;
+    static uint32_t pressBits = 0;
+    if (nowMs < pressUntil) return pressBits;
+    if (nowMs < nextStart) return 0;
+    uint32_t bits = 0;
+    const auto take = [&](std::atomic<int32_t>& n, uint32_t bit) {
+        if (!bits && n.load(std::memory_order_acquire) > 0) { n.fetch_sub(1); bits = bit; }
+    };
+    take(g_navStepsLeft, kWpadLeft);
+    take(g_navStepsRight, kWpadRight);
+    take(g_navStepsUp, kWpadUp);
+    take(g_navStepsDown, kWpadDown);
+    if (!bits && g_navQueueA.load(std::memory_order_acquire) > 0) { g_navQueueA.fetch_sub(1); bits = kWpadA; }
+    if (!bits) return 0;
+    pressBits = bits;
+    pressUntil = nowMs + kNavPressMs;
+    nextStart = pressUntil + kNavGapMs;
+    return bits;
 }
 
 void SetTouchMark(const TouchFingerState* finger, bool active, float x, float y) {
@@ -975,17 +998,7 @@ bool ReadKeyboardSample(uint32_t chan, KpadSample& sample) {
     if (keys[SDL_SCANCODE_RIGHT]) sample.hold |= kWpadRight;
 #if defined(MKW_PLATFORM_IOS)
     sample.hold |= g_touchHold.load(std::memory_order_acquire);
-    {
-        const uint64_t packed = g_pointerPacked.load(std::memory_order_acquire);
-        if (packed & (1ull << 32)) {
-            const float gx = static_cast<float>((packed >> 16) & 0xFFFF) / 65535.0f;
-            const float gy = static_cast<float>(packed & 0xFFFF) / 65535.0f;
-            const float aspect = RuntimeConfigFile::Display16By9() ? (16.0f / 9.0f) : (4.0f / 3.0f);
-            sample.hasPointer = true;
-            sample.pointer[0] = gx * 2.0f - 1.0f;
-            sample.pointer[1] = (0.5f - gy) * 2.0f / aspect;
-        }
-    }
+    sample.hold |= NextNavPress(SDL_GetTicks());
     // Queue an early minus only in the game-entry / minigame scene family.
     // The original TickFlow skip handler still owns the actual transition.
     static RhfSkipRequest skipRequest;
@@ -1202,19 +1215,34 @@ void HandleSdlEvent(const SDL_Event& event) {
             if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
                 const uint32_t pressed = ButtonsAt(x, y);
                 finger->anywhereA = (pressed == 0);
-                finger->buttons = pressed ? pressed : kWpadA;
+                finger->menuTouch = finger->anywhereA && InMenuScene();
+                finger->swiped = false;
+                finger->anchorX = x;
+                finger->anchorY = y;
+                // Menu: no A yet; it is sent when the finger lifts without having moved the cursor.
+                finger->buttons = finger->menuTouch ? 0 : (pressed ? pressed : kWpadA);
                 SetTouchMark(finger, finger->anywhereA, x, y);
-                if (finger->anywhereA) {
-                    SetPointerFromTouch(x, y, g_displayW.load(std::memory_order_relaxed),
-                                        g_displayH.load(std::memory_order_relaxed),
-                                        RuntimeConfigFile::Display16By9());
-                }
             }
         } else if (tracked->anywhereA) {
             SetTouchMark(tracked, true, x, y);
-            SetPointerFromTouch(x, y, g_displayW.load(std::memory_order_relaxed),
-                                g_displayH.load(std::memory_order_relaxed),
-                                RuntimeConfigFile::Display16By9());
+            if (tracked->menuTouch) {
+                // One D-pad step per ~7% of the screen height dragged along the dominant axis.
+                const float w = g_displayW.load(std::memory_order_relaxed);
+                const float h = g_displayH.load(std::memory_order_relaxed);
+                const float stepPx = std::max(44.0f, 0.07f * h);
+                for (int guard = 0; guard < 8; ++guard) {
+                    const float dx = (x - tracked->anchorX) * w, dy = (y - tracked->anchorY) * h;
+                    if (std::max(std::fabs(dx), std::fabs(dy)) < stepPx) break;
+                    tracked->swiped = true;
+                    if (std::fabs(dx) >= std::fabs(dy)) {
+                        (dx > 0 ? g_navStepsRight : g_navStepsLeft).fetch_add(1);
+                        tracked->anchorX += (dx > 0 ? stepPx : -stepPx) / w;
+                    } else {
+                        (dy > 0 ? g_navStepsDown : g_navStepsUp).fetch_add(1);
+                        tracked->anchorY += (dy > 0 ? stepPx : -stepPx) / h;
+                    }
+                }
+            }
         }
         PublishTouchHold();
         break;
@@ -1222,6 +1250,8 @@ void HandleSdlEvent(const SDL_Event& event) {
     case SDL_EVENT_FINGER_UP:
     case SDL_EVENT_FINGER_CANCELED:
         if (auto* finger = FindTouchFinger(event.tfinger.fingerID)) {
+            if (finger->menuTouch && !finger->swiped && event.type == SDL_EVENT_FINGER_UP)
+                g_navQueueA.fetch_add(1);
             if (finger->opacityTouch) RuntimeConfigFile::SetTouchOpacity(RuntimeConfigFile::TouchOpacity());
             if (finger->sizeTouch || finger->dragButton >= 0) RuntimeConfigFile::PersistTouchLayout();
             SetTouchMark(finger, false, 0.0f, 0.0f);
