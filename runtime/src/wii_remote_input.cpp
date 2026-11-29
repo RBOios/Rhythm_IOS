@@ -125,7 +125,7 @@ bool InMenuScene() {
 // DIAGNOSTIC: finds where the game keeps the menu cursor. Each time a D-pad direction is pressed in a
 // menu scene, the words of guest memory that changed (both values small, like a cursor index) are
 // logged as "[runtime] cursor-log ...". Remove once the cursor address is known.
-constexpr bool kCursorLog = true;
+constexpr bool kCursorLog = false;  // diagnostic off: menus use drag-to-move + tap-to-confirm
 // The normal console.log lives in the app's private Library folder, which the Files app cannot
 // show. The cursor log is therefore also appended to Documents/cursor_log.txt (same place as rhythmwii.pak).
 void CursorLogPrint(const char* fmt, ...) {
@@ -148,7 +148,7 @@ struct CursorLogRegion { uint32_t base; size_t size; std::vector<uint8_t> snap; 
 
 void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
     static std::array<CursorLogRegion, 2> regions = {{
-        {0x80000000u, 24u * 1024u * 1024u, {}}, {0x90000000u, 32u * 1024u * 1024u, {}}}};
+        {0x80000000u, 24u * 1024u * 1024u, {}}, {0x90000000u, 64u * 1024u * 1024u, {}}}};
     static bool have = false;
     static int lastScene = -1, pressNo = 0;
     static uint32_t prevDir = 0, lastDir = 0;
@@ -162,16 +162,15 @@ void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
                 const uint8_t* now = Memory::GetPointer(r.base, r.size);
                 if (!now) { r.snap.clear(); continue; }
                 if (log && r.snap.size() == r.size) {
+                    // Byte level: a cursor index may be a u8/s16 sharing its word with other data.
                     int lines = 0;
-                    for (size_t o = 0; o + 4 <= r.size && lines < 150; o += 4) {
+                    for (size_t o = 0; o + 4 <= r.size && lines < 400; o += 4) {
                         if (std::memcmp(&r.snap[o], now + o, 4) == 0) continue;
-                        const auto be = [](const uint8_t* q) {
-                            return (uint32_t(q[0]) << 24) | (uint32_t(q[1]) << 16) | (uint32_t(q[2]) << 8) | q[3];
-                        };
-                        const uint32_t a = be(&r.snap[o]), b = be(now + o);
-                        if (a <= 40 && b <= 40) {
+                        for (size_t k = 0; k < 4; ++k) {
+                            const uint8_t a = r.snap[o + k], b = now[o + k];
+                            if (a == b || a > 24 || b > 24) continue;
                             CursorLogPrint("cursor-log scene=%d press#%d dir=0x%X addr=0x%08X %u -> %u\n",
-                                    sceneId, pressNo, lastDir, r.base + static_cast<uint32_t>(o), a, b);
+                                           sceneId, pressNo, lastDir, r.base + static_cast<uint32_t>(o + k), a, b);
                             ++lines;
                         }
                     }
@@ -1300,7 +1299,18 @@ void HandleSdlEvent(const SDL_Event& event) {
             if (auto* finger = AcquireTouchFinger(event.tfinger.fingerID)) {
                 const uint32_t pressed = ButtonsAt(x, y);
                 finger->anywhereA = (pressed == 0);
-                finger->menuTouch = finger->anywhereA && InMenuScene();
+                // A+B combos (title screen "start"): while B is held, a tap is A at once, and a B press
+                // while a tap is still waiting for its release turns that tap into an immediate A.
+                bool bHeld = false;
+                for (auto& other : g_touchFingers) {
+                    if (&other == finger || !other.active) continue;
+                    if (other.buttons & kWpadB) bHeld = true;
+                    if ((pressed & kWpadB) && other.menuTouch && !other.swiped) {
+                        other.menuTouch = false;
+                        other.buttons = kWpadA;
+                    }
+                }
+                finger->menuTouch = finger->anywhereA && !bHeld && InMenuScene();
                 finger->swiped = false;
                 finger->anchorX = x;
                 finger->anchorY = y;
