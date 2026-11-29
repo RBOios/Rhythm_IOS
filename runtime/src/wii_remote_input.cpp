@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdarg>
 #include <vector>
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +126,24 @@ bool InMenuScene() {
 // menu scene, the words of guest memory that changed (both values small, like a cursor index) are
 // logged as "[runtime] cursor-log ...". Remove once the cursor address is known.
 constexpr bool kCursorLog = true;
+// The normal console.log lives in the app's private Library folder, which the Files app cannot
+// show. The cursor log is therefore also appended to Documents/cursor_log.txt (same place as rhythmwii.pak).
+void CursorLogPrint(const char* fmt, ...) {
+    char line[256];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    RT_LOGF(RT_TAG_RUNTIME, "%s", line);
+    static const std::string path = [] {
+        const char* home = std::getenv("HOME");
+        return std::string(home && *home ? home : ".") + "/Documents/cursor_log.txt";
+    }();
+    if (FILE* f = std::fopen(path.c_str(), "ab")) {
+        std::fputs(line, f);
+        std::fclose(f);
+    }
+}
 struct CursorLogRegion { uint32_t base; size_t size; std::vector<uint8_t> snap; };
 
 void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
@@ -151,7 +170,7 @@ void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
                         };
                         const uint32_t a = be(&r.snap[o]), b = be(now + o);
                         if (a <= 40 && b <= 40) {
-                            RT_LOGF(RT_TAG_RUNTIME, "cursor-log scene=%d press#%d dir=0x%X addr=0x%08X %u -> %u\n",
+                            CursorLogPrint("cursor-log scene=%d press#%d dir=0x%X addr=0x%08X %u -> %u\n",
                                     sceneId, pressNo, lastDir, r.base + static_cast<uint32_t>(o), a, b);
                             ++lines;
                         }
@@ -161,7 +180,7 @@ void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
             } catch (const Memory::AccessViolation&) { r.snap.clear(); }
         }
     };
-    if (!have) { snapshot(false); have = true; RT_LOGF(RT_TAG_RUNTIME, "cursor-log scene=%d baseline taken\n", sceneId); }
+    if (!have) { snapshot(false); have = true; CursorLogPrint("cursor-log scene=%d baseline taken\n", sceneId); }
     const uint32_t dir = hold & kDirs;
     if (dir && !prevDir) { lastDir = dir; diffAt = nowMs + 200; }
     prevDir = dir;
@@ -169,7 +188,7 @@ void CursorLogTick(uint32_t hold, uint64_t nowMs, bool inMenu, int sceneId) {
         diffAt = 0;
         ++pressNo;
         snapshot(true);
-        RT_LOGF(RT_TAG_RUNTIME, "cursor-log scene=%d press#%d done\n", sceneId, pressNo);
+        CursorLogPrint("cursor-log scene=%d press#%d done\n", sceneId, pressNo);
     }
 }
 
