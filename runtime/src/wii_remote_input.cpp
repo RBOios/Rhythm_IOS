@@ -251,6 +251,10 @@ std::atomic<float> g_displayW{1133.0f}, g_displayH{744.0f};
 constexpr float kButtonRadiusOfHeight = 0.0295f;  // 44 px diameter on a 1488 px tall screen
 constexpr float kButtonMinRadius = 20.0f;
 constexpr float kButtonHitScale = 1.6f;           // touch area is larger than the drawn circle
+// Default pad buttons are pulled in from the screen edge so the phone's rounded corners do not clip
+// them. ImGui units are iOS points (~163 per inch, ~64 per cm): 2 cm sideways, 1 cm up/down.
+constexpr float kInsetXPoints = 128.0f;
+constexpr float kInsetYPoints = 64.0f;
 
 // Menu button size (never scaled) and pad button size (user scalable).
 float BaseButtonRadius() {
@@ -269,9 +273,9 @@ std::array<TouchButton, 3> TouchButtons() {
     const float height = g_displayH.load(std::memory_order_relaxed);
     const std::array<float, 3> radii = {PadRadius(0), PadRadius(1), PadRadius(2)};
     const float margin = 0.048f * height;
-    const auto centerYOf = [&](size_t i) { return (radii[i] + 0.006f * height) / height; };
-    const float bX = (margin + radii[0]) / width;
-    const float plusX = 1.0f - (margin + radii[2]) / width;
+    const auto centerYOf = [&](size_t i) { return (radii[i] + 0.006f * height + kInsetYPoints) / height; };
+    const float bX = (margin + kInsetXPoints + radii[0]) / width;
+    const float plusX = 1.0f - (margin + kInsetXPoints + radii[2]) / width;
     const float minusX = plusX - (radii[2] + radii[1] + 0.27f * std::max(radii[1], radii[2])) / width;
     const uint32_t sceneManager = MemoryInline::FlatRead32(0x8031BFBCu);
     const uint32_t tickFlow = MemoryInline::FlatRead32(0x8031BFD4u);
@@ -305,12 +309,12 @@ std::array<TouchButton, 3> TouchButtons() {
 float MenuCenterX() {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
-    return (0.048f * height + BaseButtonRadius()) / width;
+    return (0.048f * height + kInsetXPoints + BaseButtonRadius()) / width;
 }
 
 float MenuCenterY() {
     const float height = g_displayH.load(std::memory_order_relaxed);
-    return (BaseButtonRadius() + 0.006f * height) / height;
+    return (BaseButtonRadius() + 0.006f * height + kInsetYPoints) / height;
 }
 
 bool InMenuButton(float x, float y) {
@@ -1409,7 +1413,7 @@ void DrawTouchOverlay() {
             draw->AddText(ImVec2(size.x*x,size.y*y),color,text);
         };
         char text[120];
-        std::snprintf(text,sizeof(text),"입력 싱크   +%.1f ms",IosAudioSession::SyncOffsetMs());
+        std::snprintf(text,sizeof(text),"입력 싱크   %+.1f ms",IosAudioSession::SyncOffsetMs());
         label(0.58f,0.17f,text,IM_COL32(255,255,255,255));
         label(0.58f,0.215f,"현재 오디오 출력에 저장됩니다",IM_COL32(170,188,210,255));
         timingButton(0.580f,0.26f,0.648f,0.35f,"-1");

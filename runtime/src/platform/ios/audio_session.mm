@@ -35,7 +35,7 @@ std::string RouteKey(AVAudioSession* session) {
 }
 
 float BoundedOffset(float value) {
-    return std::isfinite(value) ? std::clamp(value, 0.0f, 200.0f) : 0.0f;
+    return std::isfinite(value) ? std::clamp(value, -100.0f, 200.0f) : 0.0f;  // negative = judge earlier
 }
 
 void SaveOffsetLocked(float value) {

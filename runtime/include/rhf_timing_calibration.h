@@ -95,7 +95,7 @@ inline float RhfCalibratedTargetTick(uint32_t address) {
 #endif
 #if defined(MKW_PLATFORM_IOS)
     const float ms = IosAudioSession::SyncOffsetMs();
-    if (!(ms > 0.0f)) return target;
+    if (!std::isfinite(ms) || ms == 0.0f) return target;
     if (MemoryInline::FlatRead32(0x80000000u) != 0x534F4D4Bu ||
         MemoryInline::FlatRead32(0x80000004u) != 0x30310000u) return target;
     return target + ms * RhfJudgementTicksPerMs();
