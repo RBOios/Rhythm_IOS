@@ -251,10 +251,30 @@ std::atomic<float> g_displayW{1133.0f}, g_displayH{744.0f};
 constexpr float kButtonRadiusOfHeight = 0.0295f;  // 44 px diameter on a 1488 px tall screen
 constexpr float kButtonMinRadius = 20.0f;
 constexpr float kButtonHitScale = 1.6f;           // touch area is larger than the drawn circle
-// Default pad buttons are pulled in from the screen edge so the phone's rounded corners do not clip
-// them. ImGui units are iOS points (~163 per inch, ~64 per cm): 2 cm sideways, 1 cm up/down.
-constexpr float kInsetXPoints = 128.0f;
-constexpr float kInsetYPoints = 64.0f;
+// Phones (wide ~19.5:9 screens) have far more room than a 4:3 tablet, so the default pad sits at the
+// very edge of the screen instead. kPhoneInsetXPoints keeps the buttons just clear of the notch /
+// rounded corners, kPhoneInsetYPoints just clear of the home indicator.
+constexpr float kPhoneAspectMin = 1.65f;  // iPad 4:3 ~1.33-1.52, every iPhone in landscape >= 1.78
+constexpr float kPhoneInsetXPoints = 32.0f;
+constexpr float kPhoneInsetYPoints = 20.0f;
+bool IsPhoneLayout() {
+    const float w = g_displayW.load(std::memory_order_relaxed);
+    const float h = g_displayH.load(std::memory_order_relaxed);
+    return h > 0.0f && (w / h) >= kPhoneAspectMin;
+}
+// Gap between the screen edge and the edge of a pad button (ImGui points).
+// Phone: keeps clear of the notch / home indicator. Tablet (no notch): buttons sit right at the edge,
+// just clear of the rounded screen corners (iPad corner radius is ~21 pt).
+constexpr float kTabletEdgeXPoints = 16.0f;
+constexpr float kTabletEdgeYPoints = 16.0f;
+float EdgeGapX() {
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    return IsPhoneLayout() ? 0.048f * height + kPhoneInsetXPoints : kTabletEdgeXPoints;
+}
+float EdgeGapY() {
+    const float height = g_displayH.load(std::memory_order_relaxed);
+    return IsPhoneLayout() ? 0.006f * height + kPhoneInsetYPoints : kTabletEdgeYPoints;
+}
 
 // Menu button size (never scaled) and pad button size (user scalable).
 float BaseButtonRadius() {
@@ -272,11 +292,13 @@ std::array<TouchButton, 3> TouchButtons() {
     const float width = g_displayW.load(std::memory_order_relaxed);
     const float height = g_displayH.load(std::memory_order_relaxed);
     const std::array<float, 3> radii = {PadRadius(0), PadRadius(1), PadRadius(2)};
-    const float margin = 0.048f * height;
-    const auto centerYOf = [&](size_t i) { return (radii[i] + 0.006f * height + kInsetYPoints) / height; };
-    const float bX = (margin + kInsetXPoints + radii[0]) / width;
-    const float plusX = 1.0f - (margin + kInsetXPoints + radii[2]) / width;
-    const float minusX = plusX - (radii[2] + radii[1] + 0.27f * std::max(radii[1], radii[2])) / width;
+    const float gapX = EdgeGapX(), gapY = EdgeGapY();
+    const auto centerYOf = [&](size_t i) { return (radii[i] + gapY) / height; };
+    const float bX = (gapX + radii[0]) / width;
+    const float plusX = 1.0f - (gapX + radii[2]) / width;
+    // + and - are stacked vertically in the top-right corner (+ on top, - straight below) on phone and tablet.
+    const float minusX = plusX;
+    const float minusY = centerYOf(2) + (radii[2] + radii[1] + 0.27f * std::max(radii[1], radii[2])) / height;
     const uint32_t sceneManager = MemoryInline::FlatRead32(0x8031BFBCu);
     const uint32_t tickFlow = MemoryInline::FlatRead32(0x8031BFD4u);
     const int sceneId = sceneManager && Memory::Contains(sceneManager + 4u, 4)
@@ -297,7 +319,7 @@ std::array<TouchButton, 3> TouchButtons() {
     };
     float bx, by, mx, my, px, py;
     place(0, bX, 1.0f - centerYOf(0), bx, by);  // B: bottom-left corner
-    place(1, minusX, centerYOf(1), mx, my);
+    place(1, minusX, minusY, mx, my);
     place(2, plusX, centerYOf(2), px, py);
     return {{
         {bx, by, combo ? kWpadA | kWpadB : kWpadB, combo ? "A+B" : "B", radii[0]},
@@ -308,13 +330,12 @@ std::array<TouchButton, 3> TouchButtons() {
 
 float MenuCenterX() {
     const float width = g_displayW.load(std::memory_order_relaxed);
-    const float height = g_displayH.load(std::memory_order_relaxed);
-    return (0.048f * height + kInsetXPoints + BaseButtonRadius()) / width;
+    return (EdgeGapX() + BaseButtonRadius()) / width;
 }
 
 float MenuCenterY() {
     const float height = g_displayH.load(std::memory_order_relaxed);
-    return (BaseButtonRadius() + 0.006f * height + kInsetYPoints) / height;
+    return (BaseButtonRadius() + EdgeGapY()) / height;
 }
 
 bool InMenuButton(float x, float y) {
